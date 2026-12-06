@@ -80,6 +80,7 @@ jobs:
           BLENDER_BIN: ${{ steps.blender.outputs.bin }}
           REQUIRE_E2E: "1" # a missing Blender fails the job instead of skipping the test
           LIBGL_ALWAYS_SOFTWARE: "1" # EEVEE renders through Mesa's software OpenGL on the virtual display
+          REQUIRE_EEVEE: "1" # it works there (CI run #12, all three versions): an EEVEE that stops working fails
         run: |
           uv sync --locked
           xvfb-run -a -s "-screen 0 1280x800x24" uv run python -m unittest discover -s ../tests/e2e -v
