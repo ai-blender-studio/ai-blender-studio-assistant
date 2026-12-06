@@ -11,6 +11,10 @@ perfume_bottle.blend is what tests/e2e/test_perfume_bottle.py saves when BSA_DEM
    from this repository, a temporary shared password and a free port) showing that scene, the Studio Assistant
    panel, and a delete request waiting for a person to Confirm. A Blender window opens for a few seconds. It uses
    port 9880 when that is free, else another free port.
+
+Neither image may say whose computer made it. Blender writes render metadata into the files it saves, among them
+the full path of the .blend (for example C:/Users/<name>/AppData/...), so the render turns every metadata item
+off, and both images are then stripped (tools/image_metadata.py) and checked; the script fails if anything is left.
 """
 
 import os
@@ -25,6 +29,8 @@ IMAGES = ROOT / "docs" / "images"
 sys.path.insert(0, str(ROOT / "tests"))
 from run_blender_tests import install_addon  # noqa: E402
 
+from image_metadata import find_leaks, strip  # noqa: E402
+
 RENDER = """
 import bpy
 scene = bpy.context.scene
@@ -35,6 +41,11 @@ scene.cycles.use_denoising = True
 scene.render.resolution_x, scene.render.resolution_y, scene.render.resolution_percentage = 1280, 720, 100
 scene.render.image_settings.file_format = "JPEG"
 scene.render.image_settings.quality = 90
+for prop in scene.render.bl_rna.properties:  # no render metadata (file path, date, ...) in the image file
+    if prop.identifier.startswith("use_stamp") and not prop.is_readonly:
+        setattr(scene.render, prop.identifier, False)
+if {quick}:  # a tiny, fast render for the tests
+    scene.render.resolution_percentage, scene.cycles.samples, scene.cycles.use_denoising = 5, 1, False
 scene.render.filepath = {out!r}
 bpy.ops.render.render(write_still=True)
 """
@@ -108,13 +119,26 @@ def free_port():
             return s.getsockname()[1]
 
 
+def clean(image):
+    """Strip the image's metadata and fail if anything that could identify the computer is left."""
+    removed = strip(image)
+    leaks = find_leaks(image)
+    if leaks:
+        raise SystemExit(f"{image}: metadata left after stripping: {leaks}")
+    print("wrote", image, f"(removed: {', '.join(removed)})" if removed else "(no metadata to remove)")
+
+
+def render_still(blender, blend, out, quick=False):
+    """Render the scene of `blend` with Cycles to the JPEG `out`, without metadata."""
+    subprocess.run([blender, "--background", "--factory-startup", str(blend), "--python-expr",
+                    RENDER.format(out=str(out), quick=quick)], check=True)
+    clean(out)
+
+
 def main():
     blender, blend = sys.argv[1], Path(sys.argv[2]).resolve()
     IMAGES.mkdir(parents=True, exist_ok=True)
-    render_out = IMAGES / "perfume-bottle.jpg"
-    subprocess.run([blender, "--background", "--factory-startup", str(blend), "--python-expr",
-                    RENDER.format(out=str(render_out))], check=True)
-    print("wrote", render_out)
+    render_still(blender, blend, IMAGES / "perfume-bottle.jpg")
 
     with tempfile.TemporaryDirectory(prefix="bsa-visuals-") as user_dir:
         port = free_port()
@@ -128,7 +152,7 @@ def main():
         script.write_text(PANEL.format(out=str(panel_out), port=port), "utf-8")
         subprocess.run([blender, "--enable-event-simulate", "--window-geometry", "0", "0", "1600", "900",
                         str(blend), "--python", str(script)], env=env, timeout=120, check=True)
-        print("wrote", panel_out)
+        clean(panel_out)
 
 
 if __name__ == "__main__":

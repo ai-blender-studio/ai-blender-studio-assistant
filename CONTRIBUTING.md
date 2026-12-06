@@ -41,7 +41,7 @@ uv run python -m unittest discover -s ../tests/mcp -v
 #    (all 22 tools) and Cycles and EEVEE renders of the result
 BLENDER_BIN=/path/to/blender uv run python -m unittest discover -s ../tests/e2e -v
 
-# 5. Repository checks (versions, license copies)
+# 5. Repository checks (versions, license copies, no metadata in committed images)
 cd ..
 python tools/check_repo.py
 python -m unittest discover -s tests/tools -v

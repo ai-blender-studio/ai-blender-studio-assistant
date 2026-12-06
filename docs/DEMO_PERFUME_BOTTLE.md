@@ -44,7 +44,8 @@ that one test is reported as skipped, with the reason. CI sets it.
 
 The two pictures in the README are made from this `perfume_bottle.blend` by
 [`tools/docs_visuals.py`](../tools/docs_visuals.py): a Cycles render with more samples, and a screenshot of a real
-Blender window with the add-on's panel and a request waiting for Confirm.
+Blender window with the add-on's panel and a request waiting for Confirm. Both are saved without metadata:
+Blender would otherwise write the `.blend` file's full path, with your user name, into the render.
 
 ## The workflow
 

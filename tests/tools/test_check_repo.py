@@ -41,6 +41,18 @@ class TestCheckRepo(unittest.TestCase):
         self.assertIn("does not match", self.check("v9.9.9")[0])
         self.assertIn("CHANGELOG", self.check("v1.2.3", changelog="## [Unreleased]\n")[0])
 
+    def test_image_with_metadata(self):
+        comment = b"Blender:File:C:\\Users\\someone\\project.blend"
+        leaky = b"\xff\xd8\xff\xfe" + (len(comment) + 2).to_bytes(2, "big") + comment + b"\xff\xd9"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check_repo, "ROOT", Path(tmp)):
+            make_repo(Path(tmp))
+            (Path(tmp) / "docs/images").mkdir(parents=True)
+            (Path(tmp) / "docs/images/render.jpg").write_bytes(leaky)
+            found = check_repo.problems()
+        self.assertEqual(len(found), 1, found)
+        self.assertTrue(found[0].startswith("docs/images/render.jpg: JPEG comment (COM)"))
+        self.assertNotIn("someone", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

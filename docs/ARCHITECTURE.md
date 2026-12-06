@@ -64,12 +64,14 @@ ai-blender-studio-assistant/
 │  ├─ mcp/               in-memory MCP client against a fake add-on socket
 │  ├─ e2e/               MCP client → stdio MCP server → real throwaway Blender; the perfume-bottle workflow,
 │  │                     an independent check of the saved scene and Cycles/EEVEE renders
-│  └─ tools/             tests for tools/check_repo.py
+│  └─ tools/             tests for tools/check_repo.py and tools/image_metadata.py
 ├─ tools/
-│  ├─ check_repo.py      versions match, LICENSE copies match; with a tag: tag and CHANGELOG match too
+│  ├─ check_repo.py      versions match, LICENSE copies match, images carry no metadata; with a tag: tag and
+│  │                     CHANGELOG match too
 │  ├─ build_release.py   reproducible extension zip + wheel + sdist + SHA256SUMS
 │  ├─ calibrate_three_point.py  the render that set the three-point lighting values
-│  ├─ docs_visuals.py    the images in docs/images
+│  ├─ docs_visuals.py    the images in docs/images, without metadata
+│  ├─ image_metadata.py  finds and strips image metadata (Blender writes the .blend's full path into renders)
 │  └─ ci/install_blender.sh  checksum-verified official Blender download for CI
 ├─ .github/              CI and release workflows, issue and PR templates, Dependabot
 └─ docs/                 ARCHITECTURE, INSTALL, TOOLS, DEMO_PERFUME_BOTTLE, RELEASING, images/

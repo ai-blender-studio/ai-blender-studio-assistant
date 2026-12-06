@@ -38,7 +38,7 @@ The first release. (0.1.0 was an internal milestone and was never released.)
 - Documentation: README, installation guide, tool reference, security model, architecture, a reproducible
   perfume-bottle demonstration, and genuine visuals made by `tools/docs_visuals.py`.
 - Tests:
-  - add-on suite in a throwaway Blender (145 tests);
+  - add-on suite in a throwaway Blender (146 tests);
   - GUI test in a real Blender window: every scene-changing tool and Ctrl+Z, a 17-step workflow undone and redone,
     and `apply_transform` and `delete_objects` on an object in Edit Mode;
   - MCP server tests;
