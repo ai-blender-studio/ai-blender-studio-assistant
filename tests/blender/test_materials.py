@@ -114,18 +114,27 @@ class TestUpdate(MaterialTestCase):
         self.assertEqual(run("material.update", name="T_paint", roughness=0.3, allow_shared=True)["changed_shared"],
                          {"objects": ["T_u1", "T_u2"], "other_users": []})
 
-    def test_node_group_and_asset_users_count_as_shared(self):
-        run("material.assign", material="T_paint", objects=["T_u1"])
+    def test_material_used_only_by_a_node_group_is_shared(self):
         group = bpy.data.node_groups.new("T_group", "GeometryNodeTree")
-        try:
-            group.nodes.new("GeometryNodeSetMaterial").inputs["Material"].default_value = bpy.data.materials["T_paint"]
-            self.assertIn("other users [\"GeometryNodeTree 'T_group'\"]",
-                          fails("material.update", name="T_paint", roughness=0.1))
-        finally:
-            bpy.data.node_groups.remove(group)
-        run("material.update", name="T_paint", roughness=0.1)  # one object again: allowed
+        self.addCleanup(bpy.data.node_groups.remove, group)
+        group.nodes.new("GeometryNodeSetMaterial").inputs["Material"].default_value = bpy.data.materials["T_paint"]
+        bpy.data.objects["T_u2"].modifiers.new("T_gn", "NODES").node_group = group  # the group is in use
+        msg = fails("material.update", name="T_paint", roughness=0.1)
+        self.assertIn("is shared: objects [], other users [\"GeometryNodeTree 'T_group'\"]", msg)
+        self.assertEqual(self.values(), [0.0, 0.3, 1.0])
+
+    def test_asset_is_shared_even_on_no_object(self):
         bpy.data.materials["T_paint"].asset_mark()
         self.assertIn("marked as an asset", fails("material.update", name="T_paint", roughness=0.1))
+
+    def test_orphan_mesh_left_by_a_delete_is_not_a_user(self):
+        run("material.assign", material="T_paint", objects=["T_u1", "T_u2"])
+        mesh = bpy.data.objects["T_u2"].data
+        bpy.data.objects.remove(bpy.data.objects["T_u2"])  # what a delete leaves: an unused mesh until saving
+        self.addCleanup(bpy.data.meshes.remove, mesh)
+        r = run("material.update", name="T_paint", roughness=0.1)
+        self.assertEqual(r["material"]["objects"], ["T_u1"])
+        self.assertNotIn("changed_shared", r)
 
     def test_connected_input_is_refused_all_or_nothing(self):
         tree = bpy.data.materials["T_paint"].node_tree

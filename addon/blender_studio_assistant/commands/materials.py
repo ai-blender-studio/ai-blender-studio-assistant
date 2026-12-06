@@ -88,15 +88,22 @@ def _srgb_hex(linear):
 
 def _users(mat):
     """(objects using the material, other users): other users are non-object data such as node groups, and
-    'asset' when it is marked as an asset that other files may link."""
-    ids = bpy.data.user_map(subset={mat}).get(mat, set())
-    object_data = {o.data for o in bpy.data.objects if o.data is not None}
-    objects = sorted(o.name for o in bpy.data.objects if o in ids or (o.data is not None and o.data in ids))
+    'asset' when it is marked as an asset that other files may link. Data nothing uses (users == 0, such as the
+    mesh a deleted object leaves until the file is saved) is ignored."""
+    ids = {i for i in bpy.data.user_map(subset={mat}).get(mat, set()) if i.users > 0}
+    live = [o for o in bpy.data.objects if o.users > 0]
+    object_data = {o.data for o in live if o.data is not None}
+    objects = sorted(o.name for o in live if o in ids or (o.data is not None and o.data in ids))
     others = sorted(f"{type(i).__name__} {i.name!r}" for i in ids
                     if not isinstance(i, bpy.types.Object) and i not in object_data)
     if mat.asset_data is not None:
         others.append("marked as an asset (other files may link it)")
     return objects, others
+
+
+def _is_shared(objects, others):
+    """Changing it would reach more than one object, or anything that is not an object (node groups, assets)."""
+    return len(objects) > 1 or bool(others)
 
 
 def material_summary(mat):
@@ -179,14 +186,15 @@ def update_material(name, base_color=None, metallic=None, roughness=None, alpha=
         raise CommandError(f"{connected} of material {mat.name!r} are connected to other nodes (for example a "
                            "texture), so a value would have no effect. Nothing was changed")
     objects, others = _users(mat)
-    if len(objects) + len(others) > 1 and not allow_shared:
+    shared = _is_shared(objects, others)
+    if shared and not allow_shared:
         raise CommandError(
             f"material {mat.name!r} is shared: objects {objects}" + (f", other users {others}" if others else "")
             + ". Changing it changes all of them. Nothing was changed. Ask the person first; to change it everywhere "
             "pass allow_shared=true, or create a new material and assign it only where it is wanted")
     _set(mat, node, values)
     result = {"material": material_summary(mat), "undo_step": push_undo(f"AI Blender Studio: update material {mat.name}")}
-    if len(objects) + len(others) > 1:
+    if shared:
         result["changed_shared"] = {"objects": objects, "other_users": others}
     return result
 
@@ -247,6 +255,10 @@ def assign_material(material, objects, mode="add", slot=None, allow_shared=False
         raise CommandError(f"{mat.name!r} is a Grease Pencil material; it cannot go on these objects")
     objs = [get_object(n) for n in dict.fromkeys(objects)]
     requested = set(objs)
+    by_data = {}  # built once: a scan per requested object would stall Blender on large files
+    for o in bpy.data.objects:
+        if o.data is not None and o.users > 0:
+            by_data.setdefault(o.data, []).append(o)
     shared = {}
     for obj in objs:
         if obj.type not in MATERIAL_TYPES:
@@ -260,7 +272,7 @@ def assign_material(material, objects, mode="add", slot=None, allow_shared=False
             raise CommandError(f"{obj.name!r} has {len(obj.material_slots)} material slot(s), so there is no slot "
                                f"{slot}; use mode 'add' to add one")
         if not (mode == "replace_slot" and obj.material_slots[slot].link == "OBJECT"):  # else the data changes
-            others = sorted(o.name for o in bpy.data.objects if o.data == obj.data and o not in requested)
+            others = sorted(o.name for o in by_data.get(obj.data, ()) if o not in requested)
             if others:
                 shared[obj.name] = others
     if shared and not allow_shared:
