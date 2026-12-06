@@ -7,9 +7,11 @@ so nothing may rely on the MCP server having checked inputs already.
 
 import difflib
 import math
+import re
 
 import bpy
-from mathutils import Euler, Quaternion
+from bpy_extras.anim_utils import action_get_channelbag_for_slot
+from mathutils import Color, Euler, Quaternion, Vector
 
 
 class CommandError(Exception):
@@ -60,6 +62,32 @@ def boolean(value, name):
     return value
 
 
+HEX = re.compile(r"#?[0-9A-Fa-f]{6}")
+
+
+def linear_color(value, name):
+    """sRGB "#RRGGBB" or [r, g, b] in 0..1 (as in color pickers and on the web) -> scene-linear (r, g, b),
+    converted with Blender's color management."""
+    help_text = f"{name} must be '#RRGGBB' or [r, g, b] with values from 0 to 1 (sRGB, e.g. 255 -> 1.0)"
+    if isinstance(value, str):
+        if not HEX.fullmatch(value):
+            raise CommandError(f"{help_text}, got {value!r}")
+        digits = value.lstrip("#")
+        srgb = [int(digits[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    elif isinstance(value, (list, tuple)) and len(value) == 3:
+        srgb = [float(number(v, f"{name}[{i}]", minimum=0, maximum=1)) for i, v in enumerate(value)]
+    else:
+        raise CommandError(f"{help_text}, got {value!r}")
+    return tuple(Color(srgb).from_srgb_to_scene_linear())
+
+
+def srgb_hex(linear):
+    """(hex, exact): exact is False when the color is outside sRGB and the hex is clamped."""
+    srgb = Color(linear).from_scene_linear_to_srgb()
+    exact = all(-1e-6 <= c <= 1 + 1e-6 for c in srgb)
+    return "#" + "".join(f"{round(min(max(c, 0.0), 1.0) * 255):02X}" for c in srgb), exact
+
+
 # --- lookups ---
 
 def get_scene(name=None):
@@ -103,6 +131,110 @@ def require_local(datablock, what="it"):
     if getattr(datablock, "library", None) is not None:
         raise CommandError(f"{datablock.name!r} is linked from another file ({datablock.library.filepath}); "
                            f"{what} cannot be changed here")
+
+
+def shared_with(obj):
+    """Other objects (in use) that share obj's data: changing the data changes them too."""
+    return sorted(o.name for o in bpy.data.objects if o.data == obj.data and o != obj and o.users > 0)
+
+
+def require_unshared(obj, allow_shared, what):
+    others = shared_with(obj)
+    if others and not allow_shared:
+        raise CommandError(f"the {what} data of {obj.name!r} is shared with {others}; changing it changes them too. "
+                           "Nothing was changed. Ask the person first; then pass allow_shared=true")
+    return others
+
+
+# --- things that would silently undo a change ---
+
+TRANSFORM_PATHS = {"location", "rotation_euler", "rotation_quaternion", "rotation_axis_angle", "delta_location",
+                   "delta_rotation_euler", "delta_rotation_quaternion", "matrix_world"}
+
+
+def animated_paths(id_data):
+    """Data paths driven by keyframes (Blender 5 slotted actions) or drivers; '(NLA)' when NLA strips exist."""
+    anim = id_data.animation_data
+    if anim is None:
+        return set()
+    paths = {d.data_path for d in anim.drivers}
+    if anim.action is not None:
+        bag = action_get_channelbag_for_slot(anim.action, anim.action_slot)
+        if bag is not None:
+            paths |= {fc.data_path for fc in bag.fcurves}
+    if any(track.strips for track in anim.nla_tracks):
+        paths.add("(NLA)")
+    return paths
+
+
+def require_not_overridden(obj, what, transform=False, data_paths=()):
+    """Refuse when constraints, keyframes or drivers would replace the change at the next scene update."""
+    reasons = []
+    if transform:
+        constraints = [c.name for c in obj.constraints if c.enabled]
+        if constraints:
+            reasons.append(f"constraints {constraints}")
+        moving = sorted(p for p in animated_paths(obj) if p in TRANSFORM_PATHS or p == "(NLA)")
+        if moving:
+            reasons.append(f"animation on {moving}")
+    if data_paths and obj.data is not None:
+        driven = sorted(p for p in animated_paths(obj.data) if p in data_paths or p == "(NLA)")
+        if driven:
+            reasons.append(f"animation on its data {driven}")
+    if reasons:
+        raise CommandError(f"{obj.name!r} has {' and '.join(reasons)}, which would replace {what} as soon as the scene "
+                           "updates. Nothing was changed. Remove or disable them first")
+
+
+# --- geometry: what to frame or light, and aiming ---
+
+GEOMETRY_TYPES = ("MESH", "CURVE", "SURFACE", "FONT", "META", "CURVES", "POINTCLOUD", "VOLUME", "GREASEPENCIL")
+
+
+def target_bounds(names, label="objects"):
+    """World-space bounding box of the objects' evaluated geometry (modifiers included):
+    (8 box corners, center, radius of the enclosing sphere). Refuses non-geometry and zero-size targets."""
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise CommandError(f"{label} must be a non-empty list of object names")
+    if len(names) > 1000:
+        raise CommandError(f"at most 1000 {label} per call, got {len(names)}")
+    objs = [get_object(n) for n in dict.fromkeys(names)]
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    points = []
+    for obj in objs:
+        if obj.type not in GEOMETRY_TYPES:
+            raise CommandError(f"{label}: {obj.name!r} is a {obj.type.lower()} object, not geometry; pass the objects "
+                               "to show or light (the product), not cameras, lights or empties")
+        evaluated = obj.evaluated_get(depsgraph)
+        points += [evaluated.matrix_world @ Vector(c) for c in evaluated.bound_box]
+    lo = Vector([min(p[i] for p in points) for i in range(3)])
+    hi = Vector([max(p[i] for p in points) for i in range(3)])
+    radius = (hi - lo).length / 2
+    if radius < 1e-6:
+        raise CommandError(f"{label} {[o.name for o in objs]} have no size (empty geometry); nothing to frame or light")
+    corners = [Vector((x, y, z)) for x in (lo.x, hi.x) for y in (lo.y, hi.y) for z in (lo.z, hi.z)]
+    return corners, (lo + hi) / 2, radius
+
+
+def aim_point(name, label="target"):
+    """Where to aim at an object: the center of its geometry, or its origin for cameras, lights and empties."""
+    obj = get_object(name)
+    if obj.type in GEOMETRY_TYPES:
+        return target_bounds([obj.name], label)[1]
+    return obj.matrix_world.translation.copy()
+
+
+def view_direction(azimuth_deg, elevation_deg):
+    """Unit vector from the subject toward the viewer. Azimuth 0 = front (-Y), 90 = right side (+X)."""
+    az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+    return Vector((math.sin(az) * math.cos(el), -math.cos(az) * math.cos(el), math.sin(el)))
+
+
+def look_rotation(direction):
+    """Rotation that points a camera's or light's -Z along `direction`, with +Y up (straight down: no roll)."""
+    if direction.length < 1e-9:
+        raise CommandError("cannot aim at a point at the same place as the object itself")
+    return direction.to_track_quat("-Z", "Y")
 
 
 # --- rotation in degrees, whatever the object's rotation mode ---

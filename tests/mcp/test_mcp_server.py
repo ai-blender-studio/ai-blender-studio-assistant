@@ -102,13 +102,17 @@ class TestTools(MCPTestCase):
         self.assertEqual(set(tools), {"ping", "inspect_scene", "create_objects", "transform_object",
                                       "apply_transform", "get_object", "select_objects", "rename_object",
                                       "duplicate_object", "delete_objects", "create_collection", "rename_collection",
-                                      "move_to_collection", "create_material", "update_material", "assign_material"})
+                                      "move_to_collection", "create_material", "update_material", "assign_material",
+                                      "create_camera", "set_camera", "frame_camera", "create_light", "update_light",
+                                      "create_three_point_lighting"})
         for name in ("ping", "inspect_scene", "get_object"):
             self.assertTrue(tools[name].read_only_hint, name)
-        for name in ("create_objects", "duplicate_object", "create_collection", "select_objects", "create_material"):
+        for name in ("create_objects", "duplicate_object", "create_collection", "select_objects", "create_material",
+                     "create_camera", "create_light", "create_three_point_lighting"):
             self.assertFalse(tools[name].destructive_hint, name)
         for name in ("transform_object", "apply_transform", "rename_object", "delete_objects", "rename_collection",
-                     "move_to_collection", "update_material", "assign_material"):
+                     "move_to_collection", "update_material", "assign_material", "set_camera", "frame_camera",
+                     "update_light"):
             self.assertTrue(tools[name].destructive_hint, name)
         self.assertFalse(tools["select_objects"].read_only_hint)
 
@@ -292,6 +296,58 @@ class TestMaterialTools(MCPTestCase):
                            ("assign_material", {"material": "X", "objects": []}),
                            ("assign_material", {"material": "X", "objects": ["A"], "mode": "swap"}),
                            ("assign_material", {"material": "X", "objects": ["A"], "slot": -1})):
+            with self.subTest(tool=tool, args=args):
+                self.assertTrue((await self.call(tool, args)).is_error)
+        self.assertEqual(addon.requests, [])
+
+
+class TestCameraAndLightTools(MCPTestCase):
+    async def test_forwarding(self):
+        addon = self.use_addon({c: (True, {}) for c in ("camera.create", "camera.set", "camera.frame", "light.create",
+                                                         "light.update", "light.three_point")})
+        calls = [
+            ("create_camera", {"name": "Cam", "lens_mm": 85},
+             {"name": "Cam", "type": "perspective", "lens_mm": 85, "ortho_scale": None, "location": None,
+              "rotation_deg": None, "collection": None, "make_scene_camera": None}),
+            ("set_camera", {"type": "orthographic", "ortho_scale": 2},
+             {"name": None, "type": "orthographic", "lens_mm": None, "ortho_scale": 2, "sensor_width_mm": None,
+              "clip_start": None, "clip_end": None, "make_scene_camera": False, "allow_shared": False}),
+            ("frame_camera", {"objects": ["Bottle"], "view": "hero", "lens_mm": 85},
+             {"objects": ["Bottle"], "camera": None, "view": "hero", "margin": 0.1, "lens_mm": 85,
+              "allow_shared": False}),
+            ("create_light", {"name": "Spot", "type": "spot", "power": 500, "color": "#FFE0C0", "target": "Bottle",
+                              "spot_size_deg": 30},
+             {"name": "Spot", "type": "spot", "power": 500, "color": "#FFE0C0", "location": None,
+              "rotation_deg": None, "target": "Bottle", "size": None, "size_y": None, "shape": None,
+              "spot_size_deg": 30, "spot_blend": None, "angle_deg": None, "collection": None}),
+            ("update_light", {"name": "Spot", "power": 50},
+             {"name": "Spot", "power": 50, "color": None, "size": None, "size_y": None, "shape": None,
+              "spot_size_deg": None, "spot_blend": None, "angle_deg": None, "rotation_deg": None, "target": None,
+              "allow_shared": False}),
+            ("create_three_point_lighting", {"objects": ["Bottle"]},
+             {"objects": ["Bottle"], "camera": None, "key_side": "left", "intensity": 1.0, "name_prefix": "",
+              "collection": None}),
+        ]
+        for tool, args, _ in calls:
+            r = await self.call(tool, args)
+            self.assertFalse(r.is_error, (tool, r.content))
+        self.assertEqual([q["params"] for q in addon.requests], [expected for _, _, expected in calls])
+
+    async def test_schema_rejects_before_blender(self):
+        addon = self.use_addon({})
+        for tool, args in (("create_camera", {"name": "C", "type": "fisheye"}),
+                           ("create_camera", {"name": "C", "lens_mm": 0.5}),
+                           ("set_camera", {"clip_start": 0}),
+                           ("frame_camera", {"objects": ["A"], "view": "back"}),
+                           ("frame_camera", {"objects": ["A"], "margin": 0.5}),
+                           ("frame_camera", {"objects": []}),
+                           ("create_light", {"name": "L", "type": "laser"}),
+                           ("create_light", {"name": "L", "power": -1}),
+                           ("create_light", {"name": "L", "color": "orange"}),
+                           ("create_light", {"name": "L", "spot_size_deg": 200}),
+                           ("update_light", {"name": "L", "shape": "triangle"}),
+                           ("create_three_point_lighting", {"objects": ["A"], "key_side": "top"}),
+                           ("create_three_point_lighting", {"objects": ["A"], "intensity": 0})):
             with self.subTest(tool=tool, args=args):
                 self.assertTrue((await self.call(tool, args)).is_error)
         self.assertEqual(addon.requests, [])

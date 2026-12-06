@@ -98,6 +98,17 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
                                                    "allow_shared": True})
             bad_hex = await call("create_material", {"name": "Bad", "base_color": "#GG0000"})
             cube = await call("get_object", {"name": "Cube"})
+            # Phase 5: "set up a hero product shot of the bottle"
+            cam = await call("create_camera", {"name": "Product Cam", "lens_mm": 85})
+            framed = await call("frame_camera", {"objects": ["Bottle"], "camera": "Product Cam", "view": "hero"})
+            lit = await call("create_three_point_lighting", {"objects": ["Bottle"], "camera": "Product Cam"})
+            accent = await call("create_light", {"name": "Accent", "type": "spot", "location": [0.5, -0.5, 0.6],
+                                                 "target": "Bottle", "spot_size_deg": 30, "power": 100})
+            dimmed = await call("update_light", {"name": "Accent", "power": 50, "color": "#FFE0C0"})
+            active = await call("set_camera", {"name": "Product Cam", "make_scene_camera": True})
+            wrong_setting = await call("update_light", {"name": "Accent", "angle_deg": 1})
+            no_camera = await call("frame_camera", {"objects": ["Bottle"], "camera": "Nope"})
+            mesh_camera = await call("set_camera", {"name": "Bottle", "lens_mm": 50})
             scene = await call("inspect_scene", {"include_objects": False})
 
         self.assertFalse(ping.is_error, ping.content)
@@ -137,7 +148,25 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(green.structured_content["changed_shared"]["objects"], ["Bottle", "Cube", "Table"])
         self.assertTrue(bad_hex.is_error)  # the schema refuses it before Blender
         self.assertEqual(cube.structured_content["materials"], ["Material", "Red Plastic"])
-        self.assertEqual(scene.structured_content["object_count"], 6)  # Cube, Camera, Light, Bottle, Table, Bottle 2
+        self.assertFalse(cam.is_error, cam.content)
+        self.assertFalse(cam.structured_content["camera"]["is_scene_camera"])  # the factory Camera stays active
+        self.assertFalse(framed.is_error, framed.content)
+        self.assertEqual((framed.structured_content["view"], framed.structured_content["warnings"]), ("hero", []))
+        self.assertEqual([l["name"] for l in lit.structured_content["lights"]], ["Key Light", "Fill Light", "Rim Light"])
+        self.assertIn("other lights still light the scene: ['Light']", lit.structured_content["warnings"][0])
+        self.assertEqual(accent.structured_content["light"]["type"], "spot")
+        self.assertEqual((dimmed.structured_content["light"]["power"], dimmed.structured_content["light"]["color_hex"]),
+                         (50.0, "#FFE0C0"))
+        self.assertEqual(active.structured_content["previous_scene_camera"], "Camera")
+        self.assertTrue(wrong_setting.is_error)
+        self.assertIn("applies to sun lights, not to spot lights", wrong_setting.content[0].text)
+        self.assertTrue(no_camera.is_error)
+        self.assertIn("no object named 'Nope'", no_camera.content[0].text)
+        self.assertTrue(mesh_camera.is_error)
+        self.assertIn("'Bottle' is a mesh object, not a camera", mesh_camera.content[0].text)
+        self.assertEqual(scene.structured_content["camera"], "Product Cam")
+        # Cube, Camera, Light, Bottle, Table, Bottle 2 + Product Cam, three lights, Accent
+        self.assertEqual(scene.structured_content["object_count"], 11)
         tree = scene.structured_content["collections"]["children"]
         self.assertIn("Products", [c["name"] for c in tree])
         token = Path(self.env["BSA_TOKEN_FILE"]).read_text().strip()

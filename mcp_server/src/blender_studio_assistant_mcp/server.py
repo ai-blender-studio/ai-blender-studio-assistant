@@ -294,6 +294,141 @@ def assign_material(
                  allow_shared=allow_shared)
 
 
+Positive = Annotated[float, Field(gt=0)]
+Lens = Annotated[float, Field(ge=1, le=5000)]
+Names = Annotated[list[str], Field(min_length=1, max_length=1000)]
+
+
+@mcp.tool(annotations=ADDITIVE)
+def create_camera(
+    name: Annotated[str, Field(min_length=1)],
+    type: Literal["perspective", "orthographic"] = "perspective",
+    lens_mm: Lens | None = None,
+    ortho_scale: Positive | None = None,
+    location: Vec3 | None = None,
+    rotation_deg: Vec3 | None = None,
+    collection: str | None = None,
+    make_scene_camera: bool | None = None,
+) -> dict[str, Any]:
+    """Create a camera (name must be unused). lens_mm is for perspective (Blender default 50; 85-100 suits
+    products), ortho_scale (width seen, meters) for orthographic. Without rotation_deg it looks along +Y like the
+    front view; usually call frame_camera next. It becomes the scene camera only if the scene has none, unless
+    make_scene_camera is given."""
+    return _call("camera.create", name=name, type=type, lens_mm=lens_mm, ortho_scale=ortho_scale, location=location,
+                 rotation_deg=rotation_deg, collection=collection, make_scene_camera=make_scene_camera)
+
+
+@mcp.tool(annotations=UPDATES)
+def set_camera(
+    name: str | None = None,
+    type: Literal["perspective", "orthographic"] | None = None,
+    lens_mm: Lens | None = None,
+    ortho_scale: Positive | None = None,
+    sensor_width_mm: Annotated[float, Field(ge=1, le=1000)] | None = None,
+    clip_start: Positive | None = None,
+    clip_end: Positive | None = None,
+    make_scene_camera: bool = False,
+    allow_shared: bool = False,
+) -> dict[str, Any]:
+    """Change a camera's settings (default: the scene camera). make_scene_camera=true makes it the camera that
+    renders; false leaves that as it is. lens_mm needs a perspective camera, ortho_scale an orthographic one
+    (change type in the same call). Refused when its camera data is shared with other cameras; only pass
+    allow_shared=true after the person agreed. Re-run frame_camera after changing type or lens."""
+    return _call("camera.set", name=name, type=type, lens_mm=lens_mm, ortho_scale=ortho_scale,
+                 sensor_width_mm=sensor_width_mm, clip_start=clip_start, clip_end=clip_end,
+                 make_scene_camera=make_scene_camera, allow_shared=allow_shared)
+
+
+@mcp.tool(annotations=UPDATES)
+def frame_camera(
+    objects: Names,
+    camera: str | None = None,
+    view: Literal["front", "side", "top", "three_quarter", "hero"] = "front",
+    margin: Annotated[float, Field(ge=0, le=0.45)] = 0.1,
+    lens_mm: Lens | None = None,
+    allow_shared: bool = False,
+) -> dict[str, Any]:
+    """Aim a camera (default: the scene camera) at objects from a standard view and move it so they fill the
+    frame, leaving `margin` of the frame free on each side. Views: front (camera at -Y), side (from +X, Blender's
+    Right view), top, three_quarter (45 deg to the right, 25 deg up), hero (35 deg right, 8 deg up: a low
+    three-quarter product shot; pair it with lens_mm 85). Pass the product's objects, not the floor or backdrop.
+    Uses the camera's current type and the render aspect ratio; set lens_mm here or type with set_camera first.
+    Orthographic cameras get a new ortho_scale. Refused when constraints or animation control the camera."""
+    return _call("camera.frame", objects=objects, camera=camera, view=view, margin=margin, lens_mm=lens_mm,
+                 allow_shared=allow_shared)
+
+
+@mcp.tool(annotations=ADDITIVE)
+def create_light(
+    name: Annotated[str, Field(min_length=1)],
+    type: Literal["point", "sun", "spot", "area"] = "point",
+    power: Annotated[float, Field(ge=0, le=1e7)] | None = None,
+    color: HexColor | RGB | None = None,
+    location: Vec3 | None = None,
+    rotation_deg: Vec3 | None = None,
+    target: str | None = None,
+    size: Annotated[float, Field(ge=0)] | None = None,
+    size_y: Annotated[float, Field(ge=0)] | None = None,
+    shape: Literal["square", "rectangle", "disk", "ellipse"] | None = None,
+    spot_size_deg: Annotated[float, Field(ge=1, le=180)] | None = None,
+    spot_blend: Unit | None = None,
+    angle_deg: Annotated[float, Field(ge=0, le=180)] | None = None,
+    collection: str | None = None,
+) -> dict[str, Any]:
+    """Create a light (name must be unused). power: watts (sun: W/m^2; default as Blender's Add menu: 10 W, sun
+    1). color: "#RRGGBB" or [r, g, b] 0 to 1 (sRGB). size: radius for point/spot, edge length for area (not for
+    sun). Area: shape, and size_y for rectangle/ellipse. Spot: spot_size_deg (cone angle), spot_blend (edge
+    softness 0-1). Sun: angle_deg (softens shadows). Aim with target (an object name) or rotation_deg, not both;
+    lights shine along their -Z. Settings that do not fit the type are refused. Location default [0, 0, 0]."""
+    return _call("light.create", name=name, type=type, power=power, color=color, location=location,
+                 rotation_deg=rotation_deg, target=target, size=size, size_y=size_y, shape=shape,
+                 spot_size_deg=spot_size_deg, spot_blend=spot_blend, angle_deg=angle_deg, collection=collection)
+
+
+@mcp.tool(annotations=UPDATES)
+def update_light(
+    name: str,
+    power: Annotated[float, Field(ge=0, le=1e7)] | None = None,
+    color: HexColor | RGB | None = None,
+    size: Annotated[float, Field(ge=0)] | None = None,
+    size_y: Annotated[float, Field(ge=0)] | None = None,
+    shape: Literal["square", "rectangle", "disk", "ellipse"] | None = None,
+    spot_size_deg: Annotated[float, Field(ge=1, le=180)] | None = None,
+    spot_blend: Unit | None = None,
+    angle_deg: Annotated[float, Field(ge=0, le=180)] | None = None,
+    rotation_deg: Vec3 | None = None,
+    target: str | None = None,
+    allow_shared: bool = False,
+) -> dict[str, Any]:
+    """Change an existing light: power, color, size, type-specific settings (as in create_light) and direction
+    (target or rotation_deg). All or nothing; settings that do not fit its type are refused. Move it with
+    transform_object. Refused when its light data is shared with other lights (only pass allow_shared=true after
+    the person agreed) or when animation or constraints would undo the change."""
+    return _call("light.update", name=name, power=power, color=color, size=size, size_y=size_y, shape=shape,
+                 spot_size_deg=spot_size_deg, spot_blend=spot_blend, angle_deg=angle_deg, rotation_deg=rotation_deg,
+                 target=target, allow_shared=allow_shared)
+
+
+@mcp.tool(annotations=ADDITIVE)
+def create_three_point_lighting(
+    objects: Names,
+    camera: str | None = None,
+    key_side: Literal["left", "right"] = "left",
+    intensity: Annotated[float, Field(ge=0.01, le=100)] = 1.0,
+    name_prefix: str = "",
+    collection: str | None = None,
+) -> dict[str, Any]:
+    """Light a product with three soft area lights, placed relative to the camera (default: the scene camera;
+    without one, the front view): Key (square softbox, 55 deg to the camera's key_side, 35 deg up), Fill (larger,
+    50 deg to the other side, 15 deg up, a quarter of the key's light) and Rim (tall strip behind, opposite the
+    key, 40 deg up) for edge highlights. Distance, size and power scale with the objects, so exposure is the same
+    for a ring or a sofa; intensity multiplies all three. Pass the product, not the floor. The lights are hidden
+    from the camera but show in reflections. Names: name_prefix + "Key Light" etc. (must be unused). Existing
+    lights stay on; the result warns about them."""
+    return _call("light.three_point", objects=objects, camera=camera, key_side=key_side, intensity=intensity,
+                 name_prefix=name_prefix, collection=collection)
+
+
 def main():
     mcp.run()
 

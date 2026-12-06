@@ -14,7 +14,7 @@ import bpy
 
 from .. import protocol
 from .base import CommandError  # first: pending.py (used by objects) imports it
-from . import manage, materials, objects, organize, requests, scene
+from . import cameras, lights, manage, materials, objects, organize, requests, scene
 
 # The manifest is the add-on's single source of truth for its version.
 ADDON_VERSION = tomllib.loads((Path(__file__).parents[1] / "blender_manifest.toml").read_text("utf-8"))["version"]
@@ -48,6 +48,12 @@ COMMANDS = {
     "material.create": materials.create_material,
     "material.update": materials.update_material,
     "material.assign": materials.assign_material,
+    "camera.create": cameras.create_camera,
+    "camera.set": cameras.set_camera,
+    "camera.frame": cameras.frame_camera,
+    "light.create": lights.create_light,
+    "light.update": lights.update_light,
+    "light.three_point": lights.create_three_point_lighting,
     "request.status": requests.request_status,
     "request.cancel": requests.request_cancel,
     # There is intentionally no "request.confirm": see pending.py.

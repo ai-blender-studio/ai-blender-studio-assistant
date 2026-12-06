@@ -11,42 +11,25 @@ affected, and every change can be undone with one Ctrl+Z.
 """
 
 import difflib
-import re
 
 import bpy
-from mathutils import Color
 
-from .base import CommandError, boolean, choice, get_object, number, push_undo, require_local, text
+from .base import (CommandError, boolean, choice, get_object, linear_color, number, push_undo, require_local,
+                   srgb_hex, text)
 from .objects import TAG
 
 MAX_OBJECTS = 1000
 MATERIAL_TYPES = ("MESH", "CURVE", "SURFACE", "FONT", "META")  # object types with material slots handled here
-HEX = re.compile(r"#?[0-9A-Fa-f]{6}")
 INPUTS = {"base_color": "Base Color", "metallic": "Metallic", "roughness": "Roughness", "alpha": "Alpha"}
-COLOR_HELP = "base_color must be '#RRGGBB' or [r, g, b] with values from 0 to 1 (sRGB, e.g. 255 -> 1.0)"
 
 
 # --- validation ---
-
-def _linear_color(value):
-    """sRGB hex or [r, g, b] in 0..1 -> scene-linear (r, g, b)."""
-    if isinstance(value, str):
-        if not HEX.fullmatch(value):
-            raise CommandError(f"{COLOR_HELP}, got {value!r}")
-        digits = value.lstrip("#")
-        srgb = [int(digits[i:i + 2], 16) / 255 for i in (0, 2, 4)]
-    elif isinstance(value, (list, tuple)) and len(value) == 3:
-        srgb = [float(number(v, f"base_color[{i}]", minimum=0, maximum=1)) for i, v in enumerate(value)]
-    else:
-        raise CommandError(f"{COLOR_HELP}, got {value!r}")
-    return tuple(Color(srgb).from_srgb_to_scene_linear())
-
 
 def _values(base_color, metallic, roughness, alpha):
     """Validated values to set, keyed like INPUTS; only the ones given."""
     out = {}
     if base_color is not None:
-        out["base_color"] = _linear_color(base_color)
+        out["base_color"] = linear_color(base_color, "base_color")
     for key, value in (("metallic", metallic), ("roughness", roughness), ("alpha", alpha)):
         if value is not None:
             out[key] = float(number(value, key, minimum=0, maximum=1))
@@ -79,12 +62,6 @@ def _principled(mat):
 
 
 # --- reading ---
-
-def _srgb_hex(linear):
-    srgb = Color(linear).from_scene_linear_to_srgb()
-    exact = all(-1e-6 <= c <= 1 + 1e-6 for c in srgb)
-    return "#" + "".join(f"{round(min(max(c, 0.0), 1.0) * 255):02X}" for c in srgb), exact
-
 
 def _users(mat):
     """(objects using the material, other users): other users are non-object data such as node groups, and
@@ -122,7 +99,7 @@ def material_summary(mat):
             out[key] = f"connected to node {socket.links[0].from_node.name!r}"
         elif key == "base_color":
             linear = tuple(socket.default_value)[:3]
-            out["base_color_hex"], exact = _srgb_hex(linear)
+            out["base_color_hex"], exact = srgb_hex(linear)
             if not exact:
                 out["base_color_hex_approximate"] = True
             out["base_color_linear"] = [round(c, 6) for c in linear]
