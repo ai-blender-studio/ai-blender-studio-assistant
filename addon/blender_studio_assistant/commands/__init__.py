@@ -14,7 +14,7 @@ import bpy
 
 from .. import protocol
 from .base import CommandError  # first: pending.py (used by objects) imports it
-from . import manage, objects, organize, requests, scene
+from . import manage, materials, objects, organize, requests, scene
 
 # The manifest is the add-on's single source of truth for its version.
 ADDON_VERSION = tomllib.loads((Path(__file__).parents[1] / "blender_manifest.toml").read_text("utf-8"))["version"]
@@ -45,6 +45,9 @@ COMMANDS = {
     "collection.create": organize.create_collection,
     "collection.rename": organize.rename_collection,
     "collection.move_objects": organize.move_to_collection,
+    "material.create": materials.create_material,
+    "material.update": materials.update_material,
+    "material.assign": materials.assign_material,
     "request.status": requests.request_status,
     "request.cancel": requests.request_cancel,
     # There is intentionally no "request.confirm": see pending.py.

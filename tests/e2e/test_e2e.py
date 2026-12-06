@@ -89,6 +89,15 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
             copied = await call("duplicate_object", {"name": "Bottle", "new_name": "Bottle 2", "offset": [0.3, 0, 0]})
             products = await call("rename_collection", {"name": "Product", "new_name": "Products"})
             delete = await call("delete_objects", {"names": ["Bottle 2"], "wait_seconds": 1})
+            # Phase 4: "make the bottle and the table red plastic"
+            red = await call("create_material", {"name": "Red Plastic", "base_color": "#FF0000", "roughness": 0.4})
+            painted = await call("assign_material", {"material": "Red Plastic", "objects": ["Bottle", "Table"]})
+            kept = await call("assign_material", {"material": "Red Plastic", "objects": ["Cube"]})  # has "Material"
+            shared = await call("update_material", {"name": "Red Plastic", "base_color": "#00FF00"})
+            green = await call("update_material", {"name": "Red Plastic", "base_color": [0, 1, 0],
+                                                   "allow_shared": True})
+            bad_hex = await call("create_material", {"name": "Bad", "base_color": "#GG0000"})
+            cube = await call("get_object", {"name": "Cube"})
             scene = await call("inspect_scene", {"include_objects": False})
 
         self.assertFalse(ping.is_error, ping.content)
@@ -115,6 +124,19 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(copied.structured_content["object"]["collections"], ["Product"])
         self.assertEqual(products.structured_content["collection"]["objects"], ["Bottle", "Bottle 2", "Table"])
         self.assertEqual(delete.structured_content["status"], "not_confirmed")  # nobody clicked Confirm
+        self.assertFalse(red.is_error, red.content)
+        self.assertEqual(red.structured_content["material"]["base_color_hex"], "#FF0000")
+        self.assertEqual(red.structured_content["material"]["roughness"], 0.4)
+        self.assertEqual([(o["materials"], o["visible_change"]) for o in painted.structured_content["objects"]],
+                         [(["Red Plastic"], True), (["Red Plastic"], True)])
+        self.assertEqual(kept.structured_content["objects"][0]["materials"], ["Material", "Red Plastic"])
+        self.assertFalse(kept.structured_content["objects"][0]["visible_change"])  # the cube still shows "Material"
+        self.assertTrue(shared.is_error)
+        self.assertIn("is shared: objects ['Bottle', 'Cube', 'Table']", shared.content[0].text)
+        self.assertEqual(green.structured_content["material"]["base_color_hex"], "#00FF00")
+        self.assertEqual(green.structured_content["changed_shared"]["objects"], ["Bottle", "Cube", "Table"])
+        self.assertTrue(bad_hex.is_error)  # the schema refuses it before Blender
+        self.assertEqual(cube.structured_content["materials"], ["Material", "Red Plastic"])
         self.assertEqual(scene.structured_content["object_count"], 6)  # Cube, Camera, Light, Bottle, Table, Bottle 2
         tree = scene.structured_content["collections"]["children"]
         self.assertIn("Products", [c["name"] for c in tree])

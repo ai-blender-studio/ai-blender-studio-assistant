@@ -102,13 +102,13 @@ class TestTools(MCPTestCase):
         self.assertEqual(set(tools), {"ping", "inspect_scene", "create_objects", "transform_object",
                                       "apply_transform", "get_object", "select_objects", "rename_object",
                                       "duplicate_object", "delete_objects", "create_collection", "rename_collection",
-                                      "move_to_collection"})
+                                      "move_to_collection", "create_material", "update_material", "assign_material"})
         for name in ("ping", "inspect_scene", "get_object"):
             self.assertTrue(tools[name].read_only_hint, name)
-        for name in ("create_objects", "duplicate_object", "create_collection", "select_objects"):
+        for name in ("create_objects", "duplicate_object", "create_collection", "select_objects", "create_material"):
             self.assertFalse(tools[name].destructive_hint, name)
         for name in ("transform_object", "apply_transform", "rename_object", "delete_objects", "rename_collection",
-                     "move_to_collection"):
+                     "move_to_collection", "update_material", "assign_material"):
             self.assertTrue(tools[name].destructive_hint, name)
         self.assertFalse(tools["select_objects"].read_only_hint)
 
@@ -257,6 +257,44 @@ class TestManagementTools(MCPTestCase):
         r = await self.call("delete_objects", {"names": ["A"]})
         self.assertTrue(r.is_error)
         self.assertIn("refused: add-ons that run arbitrary Python", r.content[0].text)
+
+
+class TestMaterialTools(MCPTestCase):
+    async def test_forwarding(self):
+        addon = self.use_addon({c: (True, {}) for c in ("material.create", "material.update", "material.assign")})
+        calls = [
+            ("create_material", {"name": "Red", "base_color": "#FF0000", "roughness": 0.4},
+             {"name": "Red", "base_color": "#FF0000", "metallic": None, "roughness": 0.4, "alpha": None}),
+            ("create_material", {"name": "Grey", "base_color": [0.5, 0.5, 0.5]},
+             {"name": "Grey", "base_color": [0.5, 0.5, 0.5], "metallic": None, "roughness": None, "alpha": None}),
+            ("update_material", {"name": "Red", "alpha": 0.5},
+             {"name": "Red", "base_color": None, "metallic": None, "roughness": None, "alpha": 0.5,
+              "allow_shared": False}),
+            ("assign_material", {"material": "Red", "objects": ["A", "B"]},
+             {"material": "Red", "objects": ["A", "B"], "mode": "add", "slot": None, "allow_shared": False}),
+            ("assign_material", {"material": "Red", "objects": ["A"], "mode": "replace_slot", "slot": 1},
+             {"material": "Red", "objects": ["A"], "mode": "replace_slot", "slot": 1, "allow_shared": False}),
+        ]
+        for tool, args, _ in calls:
+            r = await self.call(tool, args)
+            self.assertFalse(r.is_error, (tool, r.content))
+        self.assertEqual([q["params"] for q in addon.requests], [expected for _, _, expected in calls])
+
+    async def test_schema_rejects_before_blender(self):
+        addon = self.use_addon({})
+        for tool, args in (("create_material", {"name": "X", "base_color": "#GG0000"}),
+                           ("create_material", {"name": "X", "base_color": "red"}),
+                           ("create_material", {"name": "X", "base_color": [1, 2, 0]}),
+                           ("create_material", {"name": "X", "base_color": [1, 0]}),
+                           ("create_material", {"name": "X", "roughness": 1.5}),
+                           ("create_material", {"name": ""}),
+                           ("update_material", {"name": "X", "alpha": -0.1}),
+                           ("assign_material", {"material": "X", "objects": []}),
+                           ("assign_material", {"material": "X", "objects": ["A"], "mode": "swap"}),
+                           ("assign_material", {"material": "X", "objects": ["A"], "slot": -1})):
+            with self.subTest(tool=tool, args=args):
+                self.assertTrue((await self.call(tool, args)).is_error)
+        self.assertEqual(addon.requests, [])
 
 
 class TestErrorsAndPassword(MCPTestCase):

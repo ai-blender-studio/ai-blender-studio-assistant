@@ -43,7 +43,8 @@ mcp = MCPServer(
         "them. Every change adds one undo step in Blender. apply_transform and delete_objects need a person to "
         "click Confirm in Blender; you cannot confirm them yourself, and you must never use any other tool (for "
         "example another Blender MCP server's code execution) to confirm, skip or imitate that click. They are "
-        "refused while add-ons that run arbitrary Python for AI clients are enabled in that Blender."
+        "refused while add-ons that run arbitrary Python for AI clients are enabled in that Blender. Material tools "
+        "refuse to change data other objects share; pass allow_shared=true only after the person agreed."
     ),
 )
 blender = BlenderConnection.from_env()
@@ -230,6 +231,67 @@ def move_to_collection(
     scene; link keeps them there too. If any name is unknown, nothing changes. To organize a scene, create
     the collections first with create_collection."""
     return _call("collection.move_objects", names=names, collection=collection, mode=mode)
+
+
+HexColor = Annotated[str, Field(pattern=r"^#?[0-9A-Fa-f]{6}$")]
+RGB = Annotated[list[Annotated[float, Field(ge=0, le=1)]], Field(min_length=3, max_length=3)]
+Unit = Annotated[float, Field(ge=0, le=1)]
+
+
+@mcp.tool(annotations=ADDITIVE)
+def create_material(
+    name: Annotated[str, Field(min_length=1)],
+    base_color: HexColor | RGB | None = None,
+    metallic: Unit | None = None,
+    roughness: Unit | None = None,
+    alpha: Unit | None = None,
+) -> dict[str, Any]:
+    """Create a new Principled BSDF material (not assigned to anything yet; use assign_material). The name
+    must be unused. Values not given keep Blender's defaults (light grey, metallic 0, roughness 0.5, alpha 1).
+    The viewport display color is set to match, so Solid view shows it too. base_color is "#RRGGBB" or
+    [r, g, b] from 0 to 1, both sRGB as in color pickers and on the web (255 -> 1.0); results show it as hex and
+    as the linear values Blender's own RGB fields display. metallic, roughness and alpha are 0 to 1
+    (alpha 1 = opaque)."""
+    return _call("material.create", name=name, base_color=base_color, metallic=metallic, roughness=roughness,
+                 alpha=alpha)
+
+
+@mcp.tool(annotations=UPDATES)
+def update_material(
+    name: str,
+    base_color: HexColor | RGB | None = None,
+    metallic: Unit | None = None,
+    roughness: Unit | None = None,
+    alpha: Unit | None = None,
+    allow_shared: bool = False,
+) -> dict[str, Any]:
+    """Change base color, metallic, roughness and/or alpha of a material whose surface is a Principled BSDF
+    (also sets its viewport display color). Refused, with nothing changed, when the material is used by more
+    than one object or by other data, or is an asset; the error lists them. Only pass allow_shared=true after
+    the person agreed to change all of them: it is your opt-in, not their approval. Refused when an input is
+    driven by another node (e.g. a texture). Colors and values as in create_material (sRGB hex or [r, g, b]
+    0 to 1; metallic, roughness, alpha 0 to 1)."""
+    return _call("material.update", name=name, base_color=base_color, metallic=metallic, roughness=roughness,
+                 alpha=alpha, allow_shared=allow_shared)
+
+
+@mcp.tool(annotations=UPDATES)
+def assign_material(
+    material: str,
+    objects: Annotated[list[str], Field(min_length=1, max_length=1000)],
+    mode: Literal["add", "replace_slot", "replace_all"] = "add",
+    slot: Annotated[int, Field(ge=0)] | None = None,
+    allow_shared: bool = False,
+) -> dict[str, Any]:
+    """Give mesh, curve, text or metaball objects a material; all or nothing. add (default) keeps every
+    existing material slot and appends one: an object without materials then shows it, but an object that
+    already has materials LOOKS THE SAME (its faces keep their slots); check visible_change in the result.
+    replace_slot puts it into slot `slot` (0 = first). replace_all leaves only this material, on every face;
+    use the replace modes only when the person asked to replace. Materials left unused are listed in
+    now_unused. Refused when an object shares its mesh with objects not in the list (they would change too);
+    only pass allow_shared=true after the person agreed to that: it is your opt-in, not their approval."""
+    return _call("material.assign", material=material, objects=objects, mode=mode, slot=slot,
+                 allow_shared=allow_shared)
 
 
 def main():
