@@ -10,59 +10,29 @@ Needs BLENDER_BIN. Without it the test is skipped, except when REQUIRE_E2E=1 (CI
 """
 
 import json
-import os
-import socket
-import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
 from mcp.client import Client
-from mcp.client.stdio import StdioServerParameters
 
-BLENDER = os.environ.get("BLENDER_BIN")
-REQUIRED = os.environ.get("REQUIRE_E2E") == "1"
-HERE = Path(__file__).resolve().parent
+from harness import ThrowawayBlender, require_blender, temporary_folder
 
 
 class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        if not BLENDER:
-            if REQUIRED:
-                self.fail("REQUIRE_E2E=1 but BLENDER_BIN is not set")
-            self.skipTest("set BLENDER_BIN to run the end-to-end test")
-        tmp = tempfile.TemporaryDirectory(prefix="bsa-e2e-")
+        require_blender(self)
+        tmp = temporary_folder("bsa-e2e-")
         self.addCleanup(tmp.cleanup)
-        with socket.create_server(("127.0.0.1", 0)) as s:
-            self.port = s.getsockname()[1]
-        self.stop_file = Path(tmp.name) / "stop"
-        self.env = {**os.environ, "BLENDER_USER_RESOURCES": tmp.name, "BSA_PORT": str(self.port),
-                    "BSA_STOP_FILE": str(self.stop_file), "BSA_TOKEN_FILE": str(Path(tmp.name) / "token")}
-        self.blender = subprocess.Popen(
-            [BLENDER, "--background", "--factory-startup", "--python-exit-code", "1",
-             "--python", str(HERE / "blender_serve.py")],
-            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.addCleanup(self.stop_blender)  # runs before tmp.cleanup
-        for line in self.blender.stdout:
-            if line.startswith("BSA_READY"):
-                break
-        else:
-            self.fail("Blender exited before it started serving")
+        self.blender = ThrowawayBlender(tmp.name)
+        self.addCleanup(self.blender.stop)  # runs before tmp.cleanup
+        self.env = self.blender.env
 
     def stop_blender(self):
-        if self.blender.poll() is None:
-            self.stop_file.touch()
-            try:
-                self.blender.communicate(timeout=30)
-            except subprocess.TimeoutExpired:
-                self.blender.kill()
-                self.blender.communicate()
-        return self.blender.returncode
+        return self.blender.stop()
 
     async def test_scene_control_through_mcp(self):
-        params = StdioServerParameters(command=sys.executable, args=["-m", "blender_studio_assistant_mcp.server"],
-                                       env=self.env)
+        params = self.blender.mcp_params(sys.executable)
         texts = []
         async with Client(params) as c:
             async def call(tool, args=None):
