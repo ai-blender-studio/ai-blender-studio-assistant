@@ -5,7 +5,8 @@ Proves the path every command takes in a user's Blender: the Start Server operat
 shared password), and the bpy.app.timers pump on the main thread. Then, for every scene-changing command, that
 it works from the timer AND that one Ctrl+Z (ed.undo) takes it back: create, transform, select, apply_transform,
 rename, duplicate, delete, create/rename collection, move to collection, create/update/assign material (replace_all:
-slots and face assignment both come back). Destructive requests are confirmed by
+slots and face assignment both come back), create/set/frame camera (the scene camera, the transform and the ortho
+scale come back), create/update light and three-point lighting. Destructive requests are confirmed by
 calling the Confirm operator (what the button calls); no button is clicked.
 
 The probe command below is registered by this test only; it is not part of the add-on.
@@ -293,6 +294,85 @@ def after_material_assign(reply):
     check("undo_assign_material", back == state["u1_before"], f"{result} now={back} before={state['u1_before']}")
 
 
+def shot():
+    obj = bpy.data.objects.get("Shot")
+    return obj, (obj.data if obj else None)
+
+
+def lamp_power():
+    obj = bpy.data.objects.get("Lamp")
+    return round(obj.data.energy, 3) if obj else None
+
+
+def after_camera(reply):
+    obj, cam = shot()
+    check("create_camera_from_timer", reply.get("ok") and obj is not None and round(cam.lens, 3) == 85,
+          reply.get("error"))
+    result = undo()
+    check("undo_create_camera", "Shot" not in bpy.data.objects, result)
+
+
+def after_camera_again(reply):
+    check("create_camera_again", reply.get("ok") and shot()[0] is not None, reply.get("error"))
+
+
+def after_camera_set(reply):
+    obj, cam = shot()
+    scene_cam = bpy.context.scene.camera.name if bpy.context.scene.camera else None
+    check("set_camera_from_timer", reply.get("ok") and round(cam.lens, 3) == 50 and scene_cam == "Shot",
+          reply.get("error") or scene_cam)
+    result = undo()
+    obj, cam = shot()
+    scene_cam = bpy.context.scene.camera.name if bpy.context.scene.camera else None
+    check("undo_set_camera", round(cam.lens, 3) == 85 and scene_cam == "Camera", f"{result} scene camera={scene_cam}")
+
+
+def after_camera_ortho(reply):
+    obj, cam = shot()
+    check("set_camera_orthographic", reply.get("ok") and cam.type == "ORTHO" and round(cam.ortho_scale, 3) == 3,
+          reply.get("error"))
+    state["shot_before"] = ([round(v, 4) for row in obj.matrix_world for v in row], round(cam.ortho_scale, 4))
+
+
+def shot_state():
+    obj, cam = shot()
+    return [round(v, 4) for row in obj.matrix_world for v in row], round(cam.ortho_scale, 4)
+
+
+def after_camera_frame(reply):
+    now = shot_state()
+    check("frame_camera_from_timer", reply.get("ok") and now != state["shot_before"]
+          and now[1] != state["shot_before"][1], reply.get("error") or now[1])
+    result = undo()
+    back = shot_state()
+    check("undo_frame_camera", back == state["shot_before"], f"{result} ortho_scale={back[1]}")
+
+
+def after_light(reply):
+    check("create_light_from_timer", reply.get("ok") and lamp_power() == 500, reply.get("error"))
+    result = undo()
+    check("undo_create_light", "Lamp" not in bpy.data.objects, result)
+
+
+def after_light_again(reply):
+    check("create_light_again", reply.get("ok") and lamp_power() == 500, reply.get("error"))
+
+
+def after_light_update(reply):
+    check("update_light_from_timer", reply.get("ok") and lamp_power() == 800, reply.get("error"))
+    result = undo()
+    check("undo_update_light", lamp_power() == 500, f"{result} power={lamp_power()}")
+
+
+THREE = ("Key Light", "Fill Light", "Rim Light")
+
+
+def after_three_point(reply):
+    check("three_point_from_timer", reply.get("ok") and all(n in bpy.data.objects for n in THREE), reply.get("error"))
+    result = undo()
+    check("undo_three_point", not any(n in bpy.data.objects for n in THREE), result)
+
+
 def after_wrong_password(reply):
     check("wrong_password_refused", reply.get("error", {}).get("type") == "AuthError", reply)
 
@@ -324,6 +404,18 @@ STEPS = [
     ("material_update", "material.update", {"name": "Paint", "roughness": 0.8}, after_material_update),
     ("material_assign", "material.assign", {"material": "Paint", "objects": ["U1"], "mode": "replace_all"},
      after_material_assign),
+    ("camera", "camera.create", {"name": "Shot", "lens_mm": 85}, after_camera),
+    ("camera_again", "camera.create", {"name": "Shot", "lens_mm": 85}, after_camera_again),
+    ("camera_set", "camera.set", {"name": "Shot", "lens_mm": 50, "make_scene_camera": True}, after_camera_set),
+    ("camera_ortho", "camera.set", {"name": "Shot", "type": "orthographic", "ortho_scale": 3}, after_camera_ortho),
+    ("camera_frame", "camera.frame", {"objects": ["U1"], "camera": "Shot", "view": "three_quarter"},
+     after_camera_frame),
+    ("light", "light.create", {"name": "Lamp", "type": "spot", "power": 500, "location": [2, -2, 3], "target": "U1"},
+     after_light),
+    ("light_again", "light.create", {"name": "Lamp", "type": "spot", "power": 500, "location": [2, -2, 3],
+                                     "target": "U1"}, after_light_again),
+    ("light_update", "light.update", {"name": "Lamp", "power": 800, "spot_size_deg": 30}, after_light_update),
+    ("three_point", "light.three_point", {"objects": ["U1"], "camera": "Shot"}, after_three_point),
     ("inspect", "scene.inspect", {"include_objects": False}, None),
     ("wrong_password", "ping", {}, after_wrong_password),
 ]
@@ -383,7 +475,7 @@ def evaluate():
     pong = replies.get("ping", {}).get("result") or {}
     check("ping_through_timer", pong.get("pong") and pong.get("background") is False and pong.get("protocol") == 2)
     count = (replies.get("inspect", {}).get("result") or {}).get("object_count")
-    check("inspect_after_all_steps", count == 4, f"object_count={count}")  # Cube, Camera, Light, U1
+    check("inspect_after_all_steps", count == 6, f"object_count={count}")  # Cube, Camera, Light, U1, Shot, Lamp
     srv_module = state["server"]
     stop = bpy.ops.bsa.server_stop()
     check("stop_operator", stop == {"FINISHED"} and srv_module.current() is None
