@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """End to end: MCP client -> MCP server (stdio) -> TCP -> add-on in a real, throwaway Blender
-(factory settings, temporary user folder, a free port). Skipped unless BLENDER_BIN is set.
+(factory settings, temporary user folder, temporary password file, a free port).
+
+Needs BLENDER_BIN. Without it the test is skipped, except when REQUIRE_E2E=1 (CI): then it fails.
 
     cd mcp_server
     $env:BLENDER_BIN = "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe"
     .venv\\Scripts\\python -m unittest discover -s ..\\tests\\e2e -v
 """
 
+import json
 import os
 import socket
 import subprocess
@@ -19,23 +22,27 @@ from mcp.client import Client
 from mcp.client.stdio import StdioServerParameters
 
 BLENDER = os.environ.get("BLENDER_BIN")
+REQUIRED = os.environ.get("REQUIRE_E2E") == "1"
 HERE = Path(__file__).resolve().parent
 
 
-@unittest.skipUnless(BLENDER, "set BLENDER_BIN to run the end-to-end test")
 class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        if not BLENDER:
+            if REQUIRED:
+                self.fail("REQUIRE_E2E=1 but BLENDER_BIN is not set")
+            self.skipTest("set BLENDER_BIN to run the end-to-end test")
         tmp = tempfile.TemporaryDirectory(prefix="bsa-e2e-")
         self.addCleanup(tmp.cleanup)
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
         self.stop_file = Path(tmp.name) / "stop"
-        env = {**os.environ, "BLENDER_USER_RESOURCES": tmp.name,
-               "BSA_PORT": str(self.port), "BSA_STOP_FILE": str(self.stop_file)}
+        self.env = {**os.environ, "BLENDER_USER_RESOURCES": tmp.name, "BSA_PORT": str(self.port),
+                    "BSA_STOP_FILE": str(self.stop_file), "BSA_TOKEN_FILE": str(Path(tmp.name) / "token")}
         self.blender = subprocess.Popen(
             [BLENDER, "--background", "--factory-startup", "--python-exit-code", "1",
              "--python", str(HERE / "blender_serve.py")],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.stop_blender)  # runs before tmp.cleanup
         for line in self.blender.stdout:
             if line.startswith("BSA_READY"):
@@ -53,23 +60,52 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
                 self.blender.communicate()
         return self.blender.returncode
 
-    async def test_tools_reach_real_blender(self):
-        params = StdioServerParameters(
-            command=sys.executable, args=["-m", "blender_studio_assistant_mcp.server"],
-            env={**os.environ, "BSA_PORT": str(self.port)})
+    async def test_scene_control_through_mcp(self):
+        params = StdioServerParameters(command=sys.executable, args=["-m", "blender_studio_assistant_mcp.server"],
+                                       env=self.env)
+        texts = []
         async with Client(params) as c:
-            ping = await c.call_tool("ping", {})
-            insp = await c.call_tool("inspect_scene", {"limit": 2})
-            bad = await c.call_tool("inspect_scene", {"scene": "Nope"})
+            async def call(tool, args=None):
+                r = await c.call_tool(tool, args or {})
+                texts.append(json.dumps(r.structured_content) + " ".join(getattr(b, "text", "") for b in r.content))
+                return r
+
+            ping = await call("ping")
+            created = await call("create_objects", {"objects": [
+                {"type": "cylinder", "name": "Bottle", "dimensions": [0.05, 0.05, 0.15], "location": [0, 0, 0.075]},
+                {"type": "plane", "name": "Floor", "dimensions": [1, 1, 0]}]})
+            moved = await call("transform_object", {"name": "Bottle", "location": [0.2, 0, 0], "mode": "relative"})
+            scaled = await call("transform_object", {"name": "Bottle", "scale": 2})
+            info = await call("get_object", {"name": "Bottle"})
+            selected = await call("select_objects", {"names": ["Bottle", "Floor"], "active": "Bottle"})
+            applied = await call("apply_transform", {"name": "Bottle", "wait_seconds": 1})
+            after = await call("get_object", {"name": "Bottle"})
+            clash = await call("create_objects", {"objects": [{"type": "cube", "name": "Bottle"}]})
+            missing = await call("get_object", {"name": "Botle"})
+            scene = await call("inspect_scene", {"include_objects": False})
 
         self.assertFalse(ping.is_error, ping.content)
-        self.assertTrue(ping.structured_content["pong"])
-        self.assertEqual(ping.structured_content["protocol"], 1)
-        self.assertFalse(insp.is_error, insp.content)
-        self.assertEqual(insp.structured_content["object_count"], 3)
-        self.assertEqual(len(insp.structured_content["objects"]), 2)
-        self.assertTrue(bad.is_error)
-        self.assertIn("no scene named 'Nope'", bad.content[0].text)
+        self.assertEqual(ping.structured_content["protocol"], 2)
+        self.assertFalse(created.is_error, created.content)
+        self.assertEqual([o["name"] for o in created.structured_content["created"]], ["Bottle", "Floor"])
+        self.assertTrue(created.structured_content["undo_step"])
+        self.assertEqual(moved.structured_content["object"]["location"], [0.2, 0.0, 0.075])
+        self.assertEqual(scaled.structured_content["object"]["scale"], [2.0, 2.0, 2.0])
+        self.assertEqual(info.structured_content["dimensions"], [0.1, 0.1, 0.3])
+        self.assertEqual(info.structured_content["mesh"]["vertices"], 64)
+        self.assertEqual(selected.structured_content["selected"], ["Bottle", "Floor"])
+        # Nobody clicks Confirm here, so the request is cancelled and nothing changes.
+        self.assertEqual(applied.structured_content["status"], "not_confirmed")
+        self.assertEqual(after.structured_content["scale"], [2.0, 2.0, 2.0])
+        self.assertTrue(clash.is_error)
+        self.assertIn("already exists", clash.content[0].text)
+        self.assertTrue(missing.is_error)
+        self.assertIn("did you mean ['Bottle']", missing.content[0].text)
+        self.assertEqual(scene.structured_content["object_count"], 5)
+        token = Path(self.env["BSA_TOKEN_FILE"]).read_text().strip()
+        self.assertTrue(token)
+        for text in texts:
+            self.assertNotIn(token, text)
         self.assertEqual(self.stop_blender(), 0)
 
 

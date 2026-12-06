@@ -6,21 +6,32 @@
 """
 
 import json
+import os
 import socket
+import sys
+import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from mcp.client import Client
 
-from blender_studio_assistant_mcp import server
+from blender_studio_assistant_mcp import connection, server
+
+TOKEN = "fake-shared-password-for-tests-0123456789"
+
+# The add-on's auth module is standard library only, so the path rule can be compared with the server's.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "addon" / "blender_studio_assistant"))
+import auth as addon_auth  # noqa: E402
 
 
 class FakeAddon:
-    """Answers each request line from a cmd -> (ok, payload) table, the way the real add-on does."""
+    """Checks the token, records requests and answers from a table: cmd -> (ok, payload) or a list of them."""
 
-    def __init__(self, replies):
-        self.replies = replies
+    def __init__(self, replies, token=TOKEN):
+        self.replies = {k: (list(v) if isinstance(v, list) else v) for k, v in replies.items()}
+        self.token = token
         self.requests = []
         self.sock = socket.create_server(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
@@ -35,62 +46,208 @@ class FakeAddon:
             with conn, conn.makefile("rb") as reader:
                 req = json.loads(reader.readline())
                 self.requests.append(req)
-                ok, payload = self.replies[req["cmd"]]
+                if req.get("token") != self.token:
+                    ok, payload = False, {"type": "AuthError", "message": "missing or wrong shared password"}
+                else:
+                    entry = self.replies[req["cmd"]]
+                    ok, payload = entry.pop(0) if isinstance(entry, list) else entry
                 msg = {"id": req["id"], "ok": ok, ("result" if ok else "error"): payload}
                 conn.sendall((json.dumps(msg) + "\n").encode())
+
+    def cmds(self):
+        return [r["cmd"] for r in self.requests]
 
     def close(self):
         self.sock.close()
 
 
-class TestMCPServer(unittest.IsolatedAsyncioTestCase):
-    def use_addon(self, replies):
-        addon = FakeAddon(replies)
+class MCPTestCase(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.token_file = Path(tmp.name) / "token"
+        self.token_file.write_text(TOKEN + "\n")
+        for attr, value in (("token_file", self.token_file),):
+            patcher = mock.patch.object(server.blender, attr, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        poll = mock.patch.object(server, "POLL_SECONDS", 0.01)
+        poll.start()
+        self.addCleanup(poll.stop)
+        self.outputs = []  # every text the client received, to check the token never leaks
+
+    def use_addon(self, replies, token=TOKEN):
+        addon = FakeAddon(replies, token)
         self.addCleanup(addon.close)
         patcher = mock.patch.object(server.blender, "port", addon.port)
         patcher.start()
         self.addCleanup(patcher.stop)
         return addon
 
-    async def test_tools_are_listed_read_only(self):
+    async def call(self, tool, args=None):
         async with Client(server.mcp) as c:
-            tools = {t.name: t for t in (await c.list_tools()).tools}
-        self.assertEqual(set(tools), {"ping", "inspect_scene"})
-        for t in tools.values():
-            self.assertTrue(t.annotations.read_only_hint, t.name)
-            self.assertFalse(t.annotations.destructive_hint, t.name)
+            r = await c.call_tool(tool, args or {})
+        self.outputs.append(json.dumps(r.structured_content) + " ".join(getattr(b, "text", "") for b in r.content))
+        return r
+
+    def tearDown(self):
+        for text in self.outputs:
+            self.assertNotIn(TOKEN, text)
+
+
+class TestTools(MCPTestCase):
+    async def test_tools_and_annotations(self):
+        async with Client(server.mcp) as c:
+            tools = {t.name: t.annotations for t in (await c.list_tools()).tools}
+        self.assertEqual(set(tools), {"ping", "inspect_scene", "create_objects", "transform_object",
+                                      "apply_transform", "get_object", "select_objects"})
+        for name in ("ping", "inspect_scene", "get_object"):
+            self.assertTrue(tools[name].read_only_hint, name)
+        self.assertFalse(tools["create_objects"].destructive_hint)
+        self.assertTrue(tools["transform_object"].destructive_hint)
+        self.assertTrue(tools["apply_transform"].destructive_hint)
+        self.assertFalse(tools["select_objects"].read_only_hint)
+        self.assertFalse(tools["select_objects"].destructive_hint)
 
     async def test_ping_returns_structured_result(self):
-        pong = {"pong": True, "protocol": 1, "blender_version": "5.3.0", "background": False}
-        self.use_addon({"ping": (True, pong)})
-        async with Client(server.mcp) as c:
-            r = await c.call_tool("ping", {})
+        pong = {"pong": True, "protocol": 2, "addon_version": "0.1.0", "blender_version": "5.3.0", "background": False}
+        addon = self.use_addon({"ping": (True, pong)})
+        r = await self.call("ping")
         self.assertFalse(r.is_error)
         self.assertEqual(r.structured_content, {**pong, "mcp_server_version": server.__version__})
+        self.assertEqual(addon.requests[0]["token"], TOKEN)
 
     async def test_inspect_scene_forwards_params(self):
         addon = self.use_addon({"scene.inspect": (True, {"scene": "Scene"})})
-        async with Client(server.mcp) as c:
-            r = await c.call_tool("inspect_scene", {"include_objects": False, "limit": 5})
+        r = await self.call("inspect_scene", {"include_objects": False, "limit": 5})
         self.assertFalse(r.is_error)
         self.assertEqual(addon.requests[0]["params"], {"scene": None, "include_objects": False, "limit": 5})
 
-    async def test_addon_error_reaches_the_client(self):
-        err = {"type": "CommandError", "message": "no scene named 'Nope'; scenes: ['Scene']"}
-        self.use_addon({"scene.inspect": (False, err)})
-        async with Client(server.mcp) as c:
-            r = await c.call_tool("inspect_scene", {"scene": "Nope"})
+    async def test_create_objects_forwards_only_given_fields(self):
+        addon = self.use_addon({"object.create": (True, {"created": []})})
+        r = await self.call("create_objects", {"objects": [
+            {"type": "cylinder", "name": "Bottle", "dimensions": [0.05, 0.05, 0.15]}, {"type": "plane"}]})
+        self.assertFalse(r.is_error, r.content)
+        self.assertEqual(addon.requests[0]["params"], {"objects": [
+            {"type": "cylinder", "name": "Bottle", "dimensions": [0.05, 0.05, 0.15]}, {"type": "plane"}]})
+
+    async def test_create_objects_schema_rejects_bad_input_before_blender(self):
+        addon = self.use_addon({})
+        for objects in ([], [{"type": "torus"}], [{"type": "cube", "dimensions": [1, 1]}],
+                        [{"type": "cube", "color": "red"}], [{"type": "cube"}] * 51,
+                        [{"type": "cylinder", "segments": 2}]):
+            with self.subTest(objects=str(objects)[:50]):
+                r = await self.call("create_objects", {"objects": objects})
+                self.assertTrue(r.is_error)
+        self.assertEqual(addon.requests, [])
+
+    async def test_transform_object(self):
+        addon = self.use_addon({"object.transform": (True, {"object": {}})})
+        await self.call("transform_object", {"name": "Bottle", "location": [0.2, 0, 0], "mode": "relative"})
+        await self.call("transform_object", {"name": "Bottle", "scale": 2})
+        await self.call("transform_object", {"name": "Bottle", "scale": [1, 2, 3]})
+        params = [r["params"] for r in addon.requests]
+        self.assertEqual(params[0], {"name": "Bottle", "location": [0.2, 0, 0], "rotation_deg": None, "scale": None,
+                                     "mode": "relative"})
+        self.assertEqual(params[1]["scale"], 2)
+        self.assertEqual(params[2]["scale"], [1, 2, 3])
+        r = await self.call("transform_object", {"name": "Bottle", "location": [0, 0, 0], "mode": "add"})
         self.assertTrue(r.is_error)
-        self.assertIn("CommandError: no scene named 'Nope'", r.content[0].text)
+        self.assertEqual(len(addon.requests), 3)
+
+    async def test_get_and_select(self):
+        addon = self.use_addon({"object.get": (True, {"name": "Cube"}),
+                                "object.select": (True, {"selected": ["Cube"], "active": "Cube"})})
+        r = await self.call("get_object", {"name": "Cube"})
+        self.assertEqual(r.structured_content, {"name": "Cube"})
+        await self.call("select_objects", {"names": ["Cube"], "active": "Cube"})
+        self.assertEqual(addon.requests[1]["params"], {"names": ["Cube"], "active": "Cube", "mode": "replace"})
+
+
+class TestApplyTransform(MCPTestCase):
+    WAITING = {"status": "awaiting_confirmation", "request_id": "r1", "summary": "Apply scale of 'Bottle'",
+               "preview": {}}
+
+    async def test_waits_for_confirmation_then_returns_result(self):
+        addon = self.use_addon({
+            "object.apply_transform": (True, self.WAITING),
+            "request.status": [(True, {"status": "awaiting_confirmation"}), (True, {"status": "awaiting_confirmation"}),
+                               (True, {"status": "executed", "result": {"undo_step": True}})],
+        })
+        r = await self.call("apply_transform", {"name": "Bottle", "wait_seconds": 5})
+        self.assertEqual(r.structured_content["status"], "executed")
+        self.assertEqual(addon.cmds(), ["object.apply_transform", "request.status", "request.status", "request.status"])
+        self.assertNotIn("request.confirm", addon.cmds())
+
+    async def test_cancelled_in_blender(self):
+        self.use_addon({"object.apply_transform": (True, self.WAITING),
+                        "request.status": [(True, {"status": "cancelled"})]})
+        r = await self.call("apply_transform", {"name": "Bottle", "wait_seconds": 5})
+        self.assertEqual(r.structured_content["status"], "cancelled")
+
+    async def test_nobody_confirms_then_cancelled(self):
+        addon = self.use_addon({"object.apply_transform": (True, self.WAITING),
+                                "request.status": (True, {"status": "awaiting_confirmation"}),
+                                "request.cancel": (True, {"status": "cancelled"})})
+        r = await self.call("apply_transform", {"name": "Bottle", "wait_seconds": 0})
+        self.assertEqual(r.structured_content["status"], "not_confirmed")
+        self.assertIn("nothing changed", r.structured_content["message"])
+        self.assertEqual(addon.cmds()[-1], "request.cancel")
+
+    async def test_no_change_passes_through(self):
+        addon = self.use_addon({"object.apply_transform": (True, {"status": "no_change", "summary": "already"})})
+        r = await self.call("apply_transform", {"name": "Bottle"})
+        self.assertEqual(r.structured_content["status"], "no_change")
+        self.assertEqual(addon.cmds(), ["object.apply_transform"])
+
+
+class TestErrorsAndPassword(MCPTestCase):
+    async def test_addon_error_reaches_the_client(self):
+        err = {"type": "CommandError", "message": "no object named 'Nope' in scene 'Scene'"}
+        self.use_addon({"object.get": (False, err)})
+        r = await self.call("get_object", {"name": "Nope"})
+        self.assertTrue(r.is_error)
+        self.assertIn("CommandError: no object named 'Nope'", r.content[0].text)
 
     async def test_blender_not_running(self):
         with socket.create_server(("127.0.0.1", 0)) as s:
-            free_port = s.getsockname()[1]  # closed again before the call, so nothing listens
+            free_port = s.getsockname()[1]
         with mock.patch.object(server.blender, "port", free_port):
-            async with Client(server.mcp) as c:
-                r = await c.call_tool("ping", {})
+            r = await self.call("ping")
         self.assertTrue(r.is_error)
         self.assertIn("not listening", r.content[0].text)
+
+    async def test_wrong_password_explains_where_the_file_is(self):
+        self.use_addon({"ping": (True, {})}, token="a-different-password")
+        r = await self.call("ping")
+        self.assertTrue(r.is_error)
+        self.assertIn("AuthError", r.content[0].text)
+        self.assertIn(str(self.token_file), r.content[0].text)
+
+    async def test_missing_password_file(self):
+        addon = self.use_addon({"ping": (True, {})})
+        self.token_file.unlink()
+        r = await self.call("ping")
+        self.assertTrue(r.is_error)
+        self.assertIn("Shared password file not found", r.content[0].text)
+        self.assertEqual(addon.requests, [])  # nothing was sent
+
+    async def test_password_is_read_fresh_for_each_request(self):
+        addon = self.use_addon({"ping": [(True, {}), (True, {})]})
+        await self.call("ping")
+        self.token_file.write_text("regenerated-password\n")
+        addon.token = "regenerated-password"
+        r = await self.call("ping")
+        self.assertFalse(r.is_error)
+        self.assertEqual([q["token"] for q in addon.requests], [TOKEN, "regenerated-password"])
+
+
+class TestTokenPathMatchesAddon(unittest.TestCase):
+    def test_same_location_rule(self):
+        for env in ({"BSA_TOKEN_FILE": str(Path(tempfile.gettempdir()) / "x" / "token")}, {}):
+            clean = {k: v for k, v in os.environ.items() if k != "BSA_TOKEN_FILE"}
+            with self.subTest(env=env), mock.patch.dict(os.environ, {**clean, **env}, clear=True):
+                self.assertEqual(connection.default_token_path(), addon_auth.token_path())
 
 
 if __name__ == "__main__":

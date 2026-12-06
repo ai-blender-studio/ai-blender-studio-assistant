@@ -28,7 +28,8 @@ def main():
     blender = find_blender()
     with tempfile.TemporaryDirectory(prefix="bsa-gui-") as user_dir:
         result_file = Path(user_dir) / "gui_result.json"
-        env = {**os.environ, "BLENDER_USER_RESOURCES": user_dir, "BSA_GUI_RESULT": str(result_file)}
+        env = {**os.environ, "BLENDER_USER_RESOURCES": user_dir, "BSA_GUI_RESULT": str(result_file),
+               "BSA_TOKEN_FILE": str(Path(user_dir) / "token")}  # never the real password file
         install_addon(blender, env, user_dir)
         cmd = [blender, "--factory-startup", "--python-exit-code", "1",
                "--python", str(ROOT / "tests" / "gui" / "gui_harness.py")]

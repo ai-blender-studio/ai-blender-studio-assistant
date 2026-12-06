@@ -43,7 +43,9 @@ def install_addon(blender, env, user_dir):
 def main():
     blender = find_blender()
     with tempfile.TemporaryDirectory(prefix="bsa-test-") as user_dir:
-        env = {**os.environ, "BLENDER_USER_RESOURCES": user_dir}
+        # Temporary password file: tests never read or create the real one.
+        env = {**os.environ, "BLENDER_USER_RESOURCES": user_dir, "BSA_TOKEN_FILE": os.path.join(user_dir, "token"),
+               "BSA_EXPECT_INSTALLED": "1"}
         install_addon(blender, env, user_dir)
         cmd = [blender, "--background", "--factory-startup", "--python-exit-code", "1",
                "--python", str(ROOT / "tests" / "blender" / "run.py")]

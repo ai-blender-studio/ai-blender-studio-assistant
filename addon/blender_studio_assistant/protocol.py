@@ -2,15 +2,18 @@
 """Wire format between the MCP server and this add-on. No bpy here, so it is testable anywhere.
 
 One JSON object per line, UTF-8:
-    request:  {"id": <any>, "cmd": "<name>", "params": {...}}
+    request:  {"id": <any>, "cmd": "<name>", "params": {...}, "token": "<shared password>"}
     response: {"id": <same>, "ok": true,  "result": {...}}
               {"id": <same>, "ok": false, "error": {"type": "...", "message": "...", "traceback": "..."?}}
-A line that is not a valid request gets one error response, then the server closes the connection.
+A line that is not a valid request, or has a missing or wrong token, gets one error response, then the server
+closes the connection. Error messages never contain the request line or the token.
+
+Protocol 2 (v0.2) added the token; protocol 1 had none.
 """
 
 import json
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 MAX_LINE_BYTES = 1 << 20  # 1 MiB: a request is a command name plus small params
 
 
@@ -18,8 +21,12 @@ class ProtocolError(Exception):
     """The request line could not be understood."""
 
 
+class AuthError(Exception):
+    """The request did not carry the right shared password."""
+
+
 def decode_request(line):
-    """Return (id, cmd, params) from one request line (bytes), or raise ProtocolError."""
+    """Return (id, cmd, params, token) from one request line (bytes), or raise ProtocolError."""
     try:
         msg = json.loads(line)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -32,7 +39,7 @@ def decode_request(line):
         raise ProtocolError('"cmd" must be a non-empty string')
     if not isinstance(params, dict):
         raise ProtocolError('"params" must be a JSON object')
-    return msg.get("id"), cmd, params
+    return msg.get("id"), cmd, params, msg.get("token")
 
 
 def encode_response(req_id, result=None, error=None):

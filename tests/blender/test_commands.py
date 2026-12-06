@@ -13,7 +13,7 @@ class TestPing(unittest.TestCase):
         result, error = dispatch("ping", {})
         self.assertIsNone(error)
         self.assertTrue(result["pong"])
-        self.assertEqual(result["protocol"], 1)
+        self.assertEqual(result["protocol"], 2)
         self.assertRegex(result["addon_version"], r"^\d+\.\d+\.\d+")
         self.assertTrue(result["background"])
 

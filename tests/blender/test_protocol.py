@@ -7,8 +7,10 @@ from blender_studio_assistant import protocol
 
 class TestProtocol(unittest.TestCase):
     def test_decode_valid(self):
-        self.assertEqual(protocol.decode_request(b'{"id": 7, "cmd": "ping"}\n'), (7, "ping", {}))
-        self.assertEqual(protocol.decode_request(b'{"cmd": "x", "params": {"a": 1}}'), (None, "x", {"a": 1}))
+        self.assertEqual(protocol.decode_request(b'{"id": 7, "cmd": "ping"}\n'), (7, "ping", {}, None))
+        self.assertEqual(protocol.decode_request(b'{"cmd": "x", "params": {"a": 1}, "token": "t"}'),
+                         (None, "x", {"a": 1}, "t"))
+        self.assertEqual(protocol.PROTOCOL_VERSION, 2)
 
     def test_decode_rejects(self):
         for line in (b"nope", b"[1]", b'{"cmd": ""}', b'{"cmd": 3}', b'{"cmd": "x", "params": []}', b"\xff\xfe"):
