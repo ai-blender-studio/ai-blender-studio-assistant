@@ -3,8 +3,9 @@
 
 Proves the path every command takes in a user's Blender: the Start Server operator, the socket thread (with the
 shared password), and the bpy.app.timers pump on the main thread. Then, for every scene-changing command, that
-it works from the timer AND that one Ctrl+Z (ed.undo) takes it back:
-create, transform, select, and apply_transform (confirmed through the Confirm button's operator).
+it works from the timer AND that one Ctrl+Z (ed.undo) takes it back: create, transform, select, apply_transform,
+rename, duplicate, delete, create/rename collection, move to collection. Destructive requests are confirmed by
+calling the Confirm operator (what the button calls); no button is clicked.
 
 The probe command below is registered by this test only; it is not part of the add-on.
 """
@@ -193,6 +194,58 @@ def after_status(reply):
     check("status_reports_executed", reply.get("ok") and status == "executed", reply.get("error") or status)
 
 
+def after_rename(reply):
+    check("rename_from_timer", reply.get("ok") and "U2" in bpy.data.objects and "U1" not in bpy.data.objects,
+          reply.get("error"))
+    result = undo()
+    check("undo_rename", "U1" in bpy.data.objects and "U2" not in bpy.data.objects, result)
+
+
+def after_duplicate(reply):
+    ok = reply.get("ok") and "U1 copy" in bpy.data.objects
+    separate = ok and bpy.data.objects["U1 copy"].data != bpy.data.objects["U1"].data
+    check("duplicate_from_timer", ok and separate, reply.get("error"))
+    result = undo()
+    check("undo_duplicate", "U1 copy" not in bpy.data.objects and "U1" in bpy.data.objects, result)
+
+
+def after_collection(reply):
+    check("create_collection_from_timer", reply.get("ok") and "Product" in bpy.data.collections, reply.get("error"))
+    result = undo()
+    check("undo_create_collection", "Product" not in bpy.data.collections, result)
+
+
+def after_collection_again(reply):
+    check("create_collection_again", reply.get("ok") and "Product" in bpy.data.collections, reply.get("error"))
+
+
+def after_collection_rename(reply):
+    check("rename_collection_from_timer", reply.get("ok") and "Products" in bpy.data.collections, reply.get("error"))
+    result = undo()
+    check("undo_rename_collection", "Product" in bpy.data.collections and "Products" not in bpy.data.collections,
+          result)
+    state["u1_collections"] = sorted(c.name for c in bpy.data.objects["U1"].users_collection)
+
+
+def after_move(reply):
+    now = sorted(c.name for c in bpy.data.objects["U1"].users_collection)
+    check("move_to_collection_from_timer", reply.get("ok") and now == ["Product"], reply.get("error") or now)
+    result = undo()
+    back = sorted(c.name for c in bpy.data.objects["U1"].users_collection)
+    check("undo_move_to_collection", back == state["u1_collections"], f"{result} now={back} before={state['u1_collections']}")
+
+
+def after_delete_request(reply):
+    r = reply.get("result") or {}
+    check("delete_waits_for_person", reply.get("ok") and r.get("status") == "awaiting_confirmation"
+          and "U1" in bpy.data.objects, reply.get("error") or r.get("status"))
+    with window_override():
+        op = sorted(bpy.ops.bsa.request_confirm(request_id=r.get("request_id") or ""))
+    check("confirm_operator_deletes", op == ["FINISHED"] and "U1" not in bpy.data.objects, op)
+    result = undo()
+    check("undo_delete", "U1" in bpy.data.objects, result)
+
+
 def after_wrong_password(reply):
     check("wrong_password_refused", reply.get("error", {}).get("type") == "AuthError", reply)
 
@@ -211,6 +264,13 @@ STEPS = [
     ("scale", "object.transform", {"name": "U1", "scale": 2}, after_scale),
     ("apply", "object.apply_transform", {"name": "U1"}, after_apply_request),
     ("status", "request.status", None, after_status),  # params filled in from the apply step
+    ("rename", "object.rename", {"name": "U1", "new_name": "U2"}, after_rename),
+    ("duplicate", "object.duplicate", {"name": "U1", "new_name": "U1 copy", "offset": [1, 0, 0]}, after_duplicate),
+    ("collection", "collection.create", {"name": "Product"}, after_collection),
+    ("collection_again", "collection.create", {"name": "Product"}, after_collection_again),
+    ("collection_rename", "collection.rename", {"name": "Product", "new_name": "Products"}, after_collection_rename),
+    ("move", "collection.move_objects", {"names": ["U1"], "collection": "Product"}, after_move),
+    ("delete", "object.delete", {"names": ["U1"]}, after_delete_request),
     ("inspect", "scene.inspect", {"include_objects": False}, None),
     ("wrong_password", "ping", {}, after_wrong_password),
 ]
