@@ -10,17 +10,29 @@ Limit, stated honestly: any Python running inside the same Blender (for example 
 arbitrary code for an AI) can call the Confirm operator too, and this add-on cannot tell that from a click.
 Genuine human confirmation therefore holds only in a Blender session without such code-executing add-ons.
 
+To make that rule enforceable, destructive requests are refused while a known code-running AI add-on is enabled
+in this Blender (checked when the request is made and again when it is confirmed). The list covers the add-ons
+known to execute arbitrary Python for AI clients; it cannot know about every add-on in existence.
+
 Requests are cancelled when another file is opened (load_pre handler), so a request can never act on a
 different project. Everything here runs on Blender's main thread: no locking.
 """
 
 import secrets
+import sys
 import time
 
+import addon_utils
 import bpy
 from bpy.app.handlers import persistent
 
 from .commands.base import CommandError
+
+# Add-ons whose servers execute arbitrary Python for AI clients, by the name Blender shows for them.
+CODE_RUNNING_ADDONS = {
+    "Blender MCP": "ahujasid blender-mcp",
+    "MCP": "Blender Lab MCP",
+}
 
 EXPIRY_SECONDS = 600  # default lifetime of a request nobody answered; callers usually pass a shorter one
 MAX_WAITING = 10
@@ -60,8 +72,29 @@ def _expire():
         del _requests[rid]
 
 
+def code_running_addons():
+    """Enabled add-ons from CODE_RUNNING_ADDONS, as 'description (module)'. Reads state only; changes nothing."""
+    shown = {mod.__name__: addon_utils.module_bl_info(mod).get("name") for mod in addon_utils.modules(refresh=False)}
+    found = []
+    for key in sorted(bpy.context.preferences.addons.keys()):
+        name = shown.get(key) or getattr(sys.modules.get(key), "bl_info", {}).get("name")
+        if name in CODE_RUNNING_ADDONS:
+            found.append(f"{CODE_RUNNING_ADDONS[name]} ({key})")
+    return found
+
+
+def require_no_code_running_addons():
+    found = code_running_addons()
+    if found:
+        raise CommandError(
+            f"refused: add-ons that run arbitrary Python for AI clients are enabled in this Blender: {found}. "
+            "They could press Confirm instead of a person, so destructive actions are only allowed in a Blender "
+            "session where they are disabled (Edit > Preferences > Add-ons). Nothing was changed.")
+
+
 def create(summary, lines, preview, action, expires_in=None):
     """Register a request; action() runs only through the Confirm operator, before expires_in seconds pass."""
+    require_no_code_running_addons()
     _expire()
     if len(waiting()) >= MAX_WAITING:
         raise CommandError(f"{MAX_WAITING} requests are already waiting for confirmation in Blender; "
@@ -100,6 +133,7 @@ def confirm(request_id):
         raise CommandError(f"request {request_id!r} is not waiting for confirmation")
     action, req.action = req.action, None
     try:
+        require_no_code_running_addons()  # again: one may have been enabled while the request waited
         req.result = action()
         req.status = "executed"
     except CommandError as exc:
