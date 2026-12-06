@@ -8,10 +8,12 @@ or any other project space.
 
 ## Reporting
 
-AI Blender Studio does not have a dedicated conduct contact address yet. Until it does, report unacceptable
-behavior privately through GitHub's **Report content** feature: the **⋯** menu on any issue, pull request or
-comment, or **Block or report** on a user's profile. These reports go to GitHub's Trust & Safety team, not to the
-project maintainers. A dedicated contact will be added here when it exists.
+To report disruptive or abusive behavior, use GitHub's **Report content** feature: open the **⋯** menu on the
+issue, pull request or comment, choose **Report content**, then **Report to repository admins**. The report is
+sent to the people who administer this repository, so the AI Blender Studio maintainers can review it. The same
+menu also lets you report the content to GitHub instead.
+
+AI Blender Studio does not publish a contact email address.
 
 Maintainers may remove comments, commits and other contributions that break this code, and may block people who
 do so repeatedly, as described in the Contributor Covenant's enforcement guidelines.
