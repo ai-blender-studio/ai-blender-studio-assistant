@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "blender_studio_assistant"
+version = "0.1.0"
+name = "AI Blender Studio Assistant"
+tagline = "Typed MCP tools for repetitive studio tasks"
+maintainer = "AI Blender Studio"
+type = "add-on"
+website = "https://github.com/ai-blender-studio/ai-blender-studio-assistant"
+
+# Lowest version the test suite has passed on; raise it if a later milestone needs newer API.
+blender_version_min = "5.0.0"
+
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+tags = ["Development"]
+
+[permissions]
+network = "Local TCP server on 127.0.0.1 for MCP client communication"
