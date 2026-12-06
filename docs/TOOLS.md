@@ -57,7 +57,10 @@ exists", not "cannot be undone"). Clients can use these to ask you before a call
 - **Data from other .blend files** (linked libraries) is refused: it cannot be changed here.
 - **Things that would undo a change:** a change is refused when constraints, keyframes, drivers, an animated or
   constrained parent, or (for the scene camera) timeline markers would replace it at the next frame change.
-- **Edit Mode:** `assign_material` refuses objects in Edit Mode. The tools are designed for Object Mode.
+- **Edit Mode:** the tools are designed for Object Mode. `apply_transform` refuses an object in any other mode
+  and `assign_material` refuses one in Edit Mode. `delete_objects` deletes an object in Edit Mode, and Ctrl+Z
+  brings it back in Edit Mode with its unsaved edits (tested in a real Blender window). The other tools do not
+  check the mode.
 
 ## Undo, confirmation and shared data
 
@@ -218,9 +221,10 @@ object looks the same, its mesh vertices are rewritten and those transform value
 | `scale` | boolean | `true` | apply scale |
 | `wait_seconds` | integer | `45` | 0–600 |
 
-The preview shows the transform before and after and the number of vertices. Refused: not a mesh, a mesh shared
-with other objects, an object with children, zero or negative (mirrored) scale, linked data, code-running AI
-add-ons enabled. If the object is moved while the request waits, the confirmed request fails instead of applying.
+The preview shows the transform before and after and the number of vertices. Refused: not a mesh, an object not in
+Object Mode (for example in Edit Mode), a mesh shared with other objects, an object with children, zero or
+negative (mirrored) scale, linked data, code-running AI add-ons enabled. If the object is moved, or put in Edit
+Mode, while the request waits, the confirmed request fails instead of applying.
 Example: bake a cap's scale but keep its position: `{"name": "Bottle Cap", "location": false}`.
 
 ### `select_objects`
@@ -270,7 +274,8 @@ Children are not copied; the result says so when there were any.
 The preview lists the objects, which ones were **not** created by these tools, and whether the scene camera is
 among them. Refused: an unknown name, objects also used in another scene, objects with children that are not in
 the list, linked data, code-running AI add-ons enabled. If an object disappears while the request waits, the
-confirmed request fails and nothing is deleted. Ctrl+Z brings deleted objects back.
+confirmed request fails and nothing is deleted. Ctrl+Z brings deleted objects back, an object deleted in Edit
+Mode with its unsaved edits.
 
 ---
 

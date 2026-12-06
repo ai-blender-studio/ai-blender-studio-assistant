@@ -8,10 +8,11 @@ rename, duplicate, delete, create/rename collection, move to collection, create/
 slots and face assignment both come back), create/set/frame camera (the scene camera, the transform and the ortho
 scale come back), create/update light and three-point lighting. Then a whole perfume-bottle workflow (18 calls, one
 of them refused) is undone one Ctrl+Z at a time, each landing exactly on the scene before that call, and redone.
-Destructive requests are confirmed by
-calling the Confirm operator (what the button calls); no button is clicked.
+Last, an object a person is editing in Edit Mode: apply_transform is refused and changes nothing; delete_objects is
+confirmed, and Ctrl+Z brings the object back in Edit Mode with the unsaved edit. Destructive requests are confirmed
+by calling the Confirm operator (what the button calls); no button is clicked.
 
-The probe command below is registered by this test only; it is not part of the add-on.
+The probe and Edit Mode commands below are registered by this test only; they are not part of the add-on.
 """
 
 import importlib
@@ -456,6 +457,85 @@ WALK = [
 ]
 
 
+# --- an object a person is editing in Edit Mode: apply_transform refused, delete_objects confirmed and undone ---
+
+def view3d_override():
+    w = bpy.context.window_manager.windows[0]
+    area = next(a for a in w.screen.areas if a.type == "VIEW_3D")
+    return bpy.context.temp_override(window=w, area=area, region=next(r for r in area.regions if r.type == "WINDOW"))
+
+
+def live_verts(name):
+    """World vertices of the geometry the person sees: the edit mesh while in Edit Mode."""
+    obj = bpy.data.objects[name]
+    verts = bmesh.from_edit_mesh(obj.data).verts if obj.mode == "EDIT" else obj.data.vertices
+    return [tuple(round(c, 4) for c in obj.matrix_world @ v.co) for v in verts]
+
+
+def gui_edit_vertex():
+    """Test-only command: what a person does by hand. Tab into Edit Mode on U1 and move one vertex up 25 cm."""
+    vl = bpy.context.view_layer
+    obj = bpy.data.objects["U1"]
+    for o in vl.objects:
+        o.select_set(o == obj)
+    vl.objects.active = obj
+    with view3d_override():
+        bpy.ops.object.mode_set(mode="EDIT")
+    unmoved = live_verts("U1")
+    bm = bmesh.from_edit_mesh(obj.data)
+    bm.verts.ensure_lookup_table()
+    bm.verts[0].co.z += 0.25
+    bmesh.update_edit_mesh(obj.data)
+    with view3d_override():
+        bpy.ops.ed.undo_push(message="GUI test: move one vertex in Edit Mode")
+    return {"mode": obj.mode, "unmoved": unmoved}
+
+
+def edit_state():
+    obj = bpy.data.objects.get("U1")
+    return None if obj is None else (obj.mode, round3(obj.scale), live_verts("U1"))
+
+
+def after_edit_vertex(reply):
+    r = reply.get("result") or {}
+    state["edit_unmoved"] = [tuple(v) for v in r.get("unmoved") or []]
+    state["edit_moved"] = edit_state()
+    moved = state["edit_moved"]
+    check("edit_mode_setup", reply.get("ok") and moved[0] == "EDIT" and moved[2] != state["edit_unmoved"]
+          and moved[1] == [2.0, 2.0, 2.0], reply.get("error") or moved[:2])
+
+
+def after_edit_apply(reply):
+    message = (reply.get("error") or {}).get("message", "")
+    check("edit_mode_apply_refused", not reply.get("ok") and "only works in Object Mode" in message, reply)
+    check("edit_mode_apply_changed_nothing", edit_state() == state["edit_moved"] and not state["pending"].waiting(),
+          edit_state()[:2])
+
+
+def after_edit_delete(reply):
+    r = reply.get("result") or {}
+    check("edit_mode_delete_waits", reply.get("ok") and r.get("status") == "awaiting_confirmation",
+          reply.get("error") or r.get("status"))
+    with window_override():
+        op = sorted(bpy.ops.bsa.request_confirm(request_id=r.get("request_id") or ""))
+    check("edit_mode_delete_confirmed", op == ["FINISHED"] and "U1" not in bpy.data.objects, op)
+    result = undo()
+    check("edit_mode_undo_delete_restores_edits", edit_state() == state["edit_moved"],
+          f"{result} {(edit_state() or ['U1 missing'])[:2]}")
+    # The refused apply added no undo step: the next Ctrl+Z takes back the person's own vertex move.
+    result = undo()
+    now = edit_state()
+    check("edit_mode_refusal_added_no_undo_step", now is not None and now[2] == state["edit_unmoved"],
+          f"{result} {(now or ['U1 missing'])[:2]}")
+
+
+EDIT_MODE = [
+    ("edit_vertex", "test.gui_edit_vertex", {}, after_edit_vertex),
+    ("edit_apply", "object.apply_transform", {"name": "U1", "location": False}, after_edit_apply),
+    ("edit_delete", "object.delete", {"names": ["U1"]}, after_edit_delete),
+]
+
+
 def after_wrong_password(reply):
     check("wrong_password_refused", reply.get("error", {}).get("type") == "AuthError", reply)
 
@@ -501,6 +581,7 @@ STEPS = [
     ("three_point", "light.three_point", {"objects": ["U1"], "camera": "Shot"}, after_three_point),
     *WALK,
     ("inspect", "scene.inspect", {"include_objects": False}, None),
+    *EDIT_MODE,
     ("wrong_password", "ping", {}, after_wrong_password),
 ]
 
@@ -588,6 +669,7 @@ try:
     state["server"] = importlib.import_module(MODULE + ".server")
     state["pending"] = importlib.import_module(MODULE + ".pending")
     commands.COMMANDS["test.gui_probe"] = gui_probe
+    commands.COMMANDS["test.gui_edit_vertex"] = gui_edit_vertex
     check("password_file_is_temporary", str(auth.token_path()) == os.environ.get("BSA_TOKEN_FILE"))
     prefs = bpy.context.preferences.addons[MODULE].preferences
     with socket.create_server(("127.0.0.1", 0)) as free:

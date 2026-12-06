@@ -131,7 +131,7 @@ Implemented features are everything above. These are **planned, not implemented*
 - Glass: transmission and index of refraction, and EEVEE's blended transparency (today "glass" is alpha only, which
   EEVEE dithers).
 - Camera depth of field; light color temperature; changing a light's type.
-- Edit Mode checks for every tool (today only `assign_material` refuses Edit Mode).
+- Mode checks for every tool (today only `apply_transform` and `assign_material` check the object's mode).
 - Publishing the MCP server on PyPI and the add-on on extensions.blender.org.
 
 Ideas and requests are welcome in the [issues](https://github.com/ai-blender-studio/ai-blender-studio-assistant/issues).

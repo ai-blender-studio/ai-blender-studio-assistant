@@ -38,8 +38,9 @@ The first release. (0.1.0 was an internal milestone and was never released.)
 - Documentation: README, installation guide, tool reference, security model, architecture, a reproducible
   perfume-bottle demonstration, and genuine visuals made by `tools/docs_visuals.py`.
 - Tests:
-  - add-on suite in a throwaway Blender (143 tests);
-  - GUI test in a real Blender window: every scene-changing tool and Ctrl+Z, and a 17-step workflow undone and redone;
+  - add-on suite in a throwaway Blender (145 tests);
+  - GUI test in a real Blender window: every scene-changing tool and Ctrl+Z, a 17-step workflow undone and redone,
+    and `apply_transform` and `delete_objects` on an object in Edit Mode;
   - MCP server tests;
   - end-to-end tests through the real MCP connection, including the perfume-bottle workflow that uses all 22 tools;
   - each run on Blender 5.0, 5.1 and 5.3, with Cycles and EEVEE renders of the result.
@@ -61,6 +62,7 @@ The first release. (0.1.0 was an internal milestone and was never released.)
 - "Glass" materials use alpha only (no transmission or index of refraction); EEVEE dithers them.
 - `get_object` lists material names but not their values.
 - No rendering tool yet; no depth of field, light temperature or light type change.
-- Only `assign_material` refuses objects in Edit Mode.
+- Only `apply_transform` and `assign_material` check the object's mode; the other tools are designed for Object
+  Mode and do not check it.
 - The add-on is tested on Windows and Linux, not on macOS.
 - Three-point lighting was calibrated with Blender's default world; another world or an HDRI changes the balance.

@@ -101,6 +101,36 @@ class TestApplyTransform(ObjectTestCase):
         self.assertIn("was moved after the request", req.error)
         self.assertTrue(close(bpy.data.objects["T_apply"].scale, [2, 1, 3]))
 
+    def _enter_edit_mode(self):
+        bpy.context.view_layer.objects.active = bpy.data.objects["T_apply"]
+        bpy.ops.object.mode_set(mode="EDIT")
+        self.addCleanup(bpy.ops.object.mode_set, mode="OBJECT")
+
+    def _assert_untouched(self, before):
+        bpy.ops.object.mode_set(mode="OBJECT")
+        obj = bpy.data.objects["T_apply"]
+        self.assertTrue(close(obj.scale, [2, 1, 3]))
+        self.assertEqual(world_vertices(obj), before)
+
+    def test_object_in_edit_mode_is_refused(self):
+        # Regression: applying in Edit Mode used to be accepted, and leaving Edit Mode then wrote the old edit
+        # mesh over the rewritten one, shrinking the object in a way Ctrl+Z could not undo.
+        before = world_vertices(bpy.data.objects["T_apply"])
+        self._enter_edit_mode()
+        self.assertIn("is in Edit Mode; apply_transform only works in Object Mode",
+                      fails("object.apply_transform", name="T_apply"))
+        self.assertEqual(pending.waiting(), [])
+        self._assert_untouched(before)
+
+    def test_edit_mode_entered_while_waiting(self):
+        before = world_vertices(bpy.data.objects["T_apply"])
+        rid = run("object.apply_transform", name="T_apply")["request_id"]
+        self._enter_edit_mode()
+        req = pending.confirm(rid)  # the request checks the object again when confirmed
+        self.assertEqual(req.status, "failed")
+        self.assertIn("only works in Object Mode", req.error)
+        self._assert_untouched(before)
+
     def test_no_change_needed(self):
         run("object.create", objects=[{"type": "cube", "name": "T_clean"}])
         self.assertEqual(run("object.apply_transform", name="T_clean")["status"], "no_change")

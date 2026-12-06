@@ -128,9 +128,9 @@ def apply_transform(
     """Bake an object's location, rotation and/or scale into its mesh (like Ctrl+A in Blender); the object
     looks the same afterwards. This rewrites mesh data, so it only runs after a person clicks Confirm in
     Blender (a popup, and the Studio Assistant sidebar panel). Tell the person to confirm in Blender. You cannot
-    confirm it, and must never use another tool to do so. Refused while add-ons that run arbitrary Python for AI
-    clients are enabled in that Blender. The tool waits up to wait_seconds (default 45, below
-    common client time limits) and returns executed, cancelled or not_confirmed (then nothing changed; the
+    confirm it, and must never use another tool to do so. Mesh objects in Object Mode only: refused for an object
+    in Edit Mode, and while add-ons that run arbitrary Python for AI clients are enabled in that Blender. The
+    tool waits up to wait_seconds (default 45, below common client time limits) and returns executed, cancelled or not_confirmed (then nothing changed; the
     request also expires in Blender a few seconds later, so it cannot be confirmed afterwards)."""
     first = _call("object.apply_transform", name=name, location=location, rotation=rotation, scale=scale,
                   expires_in=wait_seconds + REQUEST_GRACE_SECONDS)

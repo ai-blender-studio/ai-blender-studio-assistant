@@ -196,6 +196,13 @@ def _check_applicable(obj):
     require_local(obj)
     if obj.type != "MESH":
         raise CommandError(f"{obj.name!r} is a {obj.type.lower()}; apply_transform works on mesh objects only")
+    if obj.mode != "OBJECT":
+        # In Edit Mode the real geometry is the edit mesh: Blender writes it back over the rewritten mesh when the
+        # person leaves Edit Mode, so the object would change size and Ctrl+Z could not restore it.
+        mode = obj.mode.replace("_", " ").title()
+        tab = " (Tab)" if obj.mode == "EDIT" else ""
+        raise CommandError(f"{obj.name!r} is in {mode} Mode; apply_transform only works in Object Mode. "
+                           f"Leave {mode} Mode first{tab}")
     require_local(obj.data, "its mesh")
     if obj.data.users > 1:
         raise CommandError(f"the mesh of {obj.name!r} is shared by {obj.data.users} users; applying would change "
