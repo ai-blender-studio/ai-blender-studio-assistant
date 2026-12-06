@@ -82,6 +82,13 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
             after = await call("get_object", {"name": "Bottle"})
             clash = await call("create_objects", {"objects": [{"type": "cube", "name": "Bottle"}]})
             missing = await call("get_object", {"name": "Botle"})
+            # Phase 3: organize like "put the product in a Product collection"
+            product = await call("create_collection", {"name": "Product"})
+            moved_in = await call("move_to_collection", {"names": ["Bottle", "Floor"], "collection": "Product"})
+            renamed = await call("rename_object", {"name": "Floor", "new_name": "Table"})
+            copied = await call("duplicate_object", {"name": "Bottle", "new_name": "Bottle 2", "offset": [0.3, 0, 0]})
+            products = await call("rename_collection", {"name": "Product", "new_name": "Products"})
+            delete = await call("delete_objects", {"names": ["Bottle 2"], "wait_seconds": 1})
             scene = await call("inspect_scene", {"include_objects": False})
 
         self.assertFalse(ping.is_error, ping.content)
@@ -101,7 +108,16 @@ class TestEndToEnd(unittest.IsolatedAsyncioTestCase):
         self.assertIn("already exists", clash.content[0].text)
         self.assertTrue(missing.is_error)
         self.assertIn("did you mean ['Bottle']", missing.content[0].text)
-        self.assertEqual(scene.structured_content["object_count"], 5)
+        self.assertFalse(product.is_error, product.content)
+        self.assertEqual([o["collections"] for o in moved_in.structured_content["objects"]], [["Product"], ["Product"]])
+        self.assertEqual(renamed.structured_content["object"]["name"], "Table")
+        self.assertEqual(copied.structured_content["object"]["location"], [0.5, 0.0, 0.075])
+        self.assertEqual(copied.structured_content["object"]["collections"], ["Product"])
+        self.assertEqual(products.structured_content["collection"]["objects"], ["Bottle", "Bottle 2", "Table"])
+        self.assertEqual(delete.structured_content["status"], "not_confirmed")  # nobody clicked Confirm
+        self.assertEqual(scene.structured_content["object_count"], 6)  # Cube, Camera, Light, Bottle, Table, Bottle 2
+        tree = scene.structured_content["collections"]["children"]
+        self.assertIn("Products", [c["name"] for c in tree])
         token = Path(self.env["BSA_TOKEN_FILE"]).read_text().strip()
         self.assertTrue(token)
         for text in texts:

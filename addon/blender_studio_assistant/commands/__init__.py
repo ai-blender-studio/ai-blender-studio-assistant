@@ -14,7 +14,7 @@ import bpy
 
 from .. import protocol
 from .base import CommandError  # first: pending.py (used by objects) imports it
-from . import objects, requests, scene
+from . import manage, objects, organize, requests, scene
 
 # The manifest is the add-on's single source of truth for its version.
 ADDON_VERSION = tomllib.loads((Path(__file__).parents[1] / "blender_manifest.toml").read_text("utf-8"))["version"]
@@ -39,6 +39,12 @@ COMMANDS = {
     "object.apply_transform": objects.apply_transform,  # only creates a request; confirmed in Blender's UI
     "object.get": objects.get_object_info,
     "object.select": objects.select_objects,
+    "object.rename": manage.rename_object,
+    "object.duplicate": manage.duplicate_object,
+    "object.delete": manage.delete_objects,  # only creates a request; confirmed in Blender's UI
+    "collection.create": organize.create_collection,
+    "collection.rename": organize.rename_collection,
+    "collection.move_objects": organize.move_to_collection,
     "request.status": requests.request_status,
     "request.cancel": requests.request_cancel,
     # There is intentionally no "request.confirm": see pending.py.

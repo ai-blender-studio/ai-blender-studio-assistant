@@ -13,8 +13,8 @@ import bpy
 from mathutils import Matrix, Vector
 
 from .. import pending
-from .base import (CommandError, boolean, choice, degrees, get_euler, get_object, number, push_undo,
-                   scene_warnings, set_euler, text, vec3)
+from .base import (CommandError, boolean, choice, degrees, get_collection, get_euler, get_object, number, push_undo,
+                   require_local, scene_warnings, set_euler, text, vec3)
 from .scene import _vec, object_summary
 
 TAG = "bsa_created"  # custom property on everything this add-on creates
@@ -29,13 +29,8 @@ SPEC_FIELDS = {"type", "name", "dimensions", "location", "rotation_deg", "collec
 def _collection(name, scene, where):
     if name is None:
         return bpy.context.view_layer.active_layer_collection.collection
-    text(name, f"{where}.collection")
-    if name == scene.collection.name:
-        return scene.collection
-    col = bpy.data.collections.get(name)
-    if col is None or col not in scene.collection.children_recursive:
-        names = [c.name for c in scene.collection.children_recursive]
-        raise CommandError(f"{where}.collection: no collection {name!r} in scene {scene.name!r}; collections: {names}")
+    col = get_collection(name, scene, f"{where}.collection")
+    require_local(col, "its contents")
     return col
 
 
@@ -169,6 +164,7 @@ def transform_object(name, location=None, rotation_deg=None, scale=None, mode="a
     if location is None and rotation_deg is None and scale is None:
         raise CommandError("give at least one of location, rotation_deg, scale")
     obj = get_object(name)
+    require_local(obj)
     loc = vec3(location, "location") if location is not None else None
     rot = vec3(rotation_deg, "rotation_deg") if rotation_deg is not None else None
     if scale is None:
@@ -197,8 +193,10 @@ def transform_object(name, location=None, rotation_deg=None, scale=None, mode="a
 # --- apply transform (rewrites mesh data, so a person confirms it in Blender) ---
 
 def _check_applicable(obj):
+    require_local(obj)
     if obj.type != "MESH":
         raise CommandError(f"{obj.name!r} is a {obj.type.lower()}; apply_transform works on mesh objects only")
+    require_local(obj.data, "its mesh")
     if obj.data.users > 1:
         raise CommandError(f"the mesh of {obj.name!r} is shared by {obj.data.users} users; applying would change "
                            "the others too")

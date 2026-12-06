@@ -100,14 +100,17 @@ class TestTools(MCPTestCase):
         async with Client(server.mcp) as c:
             tools = {t.name: t.annotations for t in (await c.list_tools()).tools}
         self.assertEqual(set(tools), {"ping", "inspect_scene", "create_objects", "transform_object",
-                                      "apply_transform", "get_object", "select_objects"})
+                                      "apply_transform", "get_object", "select_objects", "rename_object",
+                                      "duplicate_object", "delete_objects", "create_collection", "rename_collection",
+                                      "move_to_collection"})
         for name in ("ping", "inspect_scene", "get_object"):
             self.assertTrue(tools[name].read_only_hint, name)
-        self.assertFalse(tools["create_objects"].destructive_hint)
-        self.assertTrue(tools["transform_object"].destructive_hint)
-        self.assertTrue(tools["apply_transform"].destructive_hint)
+        for name in ("create_objects", "duplicate_object", "create_collection", "select_objects"):
+            self.assertFalse(tools[name].destructive_hint, name)
+        for name in ("transform_object", "apply_transform", "rename_object", "delete_objects", "rename_collection",
+                     "move_to_collection"):
+            self.assertTrue(tools[name].destructive_hint, name)
         self.assertFalse(tools["select_objects"].read_only_hint)
-        self.assertFalse(tools["select_objects"].destructive_hint)
 
     async def test_ping_returns_structured_result(self):
         pong = {"pong": True, "protocol": 2, "addon_version": "0.1.0", "blender_version": "5.3.0", "background": False}
@@ -205,6 +208,55 @@ class TestApplyTransform(MCPTestCase):
         r = await self.call("apply_transform", {"name": "Bottle"})
         self.assertEqual(r.structured_content["status"], "no_change")
         self.assertEqual(addon.cmds(), ["object.apply_transform"])
+
+
+class TestManagementTools(MCPTestCase):
+    async def test_forwarding(self):
+        addon = self.use_addon({c: (True, {}) for c in ("object.rename", "object.duplicate", "collection.create",
+                                                         "collection.rename", "collection.move_objects")})
+        calls = [
+            ("rename_object", {"name": "A", "new_name": "B"}, {"name": "A", "new_name": "B"}),
+            ("duplicate_object", {"name": "A", "offset": [0.3, 0, 0]},
+             {"name": "A", "new_name": None, "linked": False, "offset": [0.3, 0, 0], "collection": None}),
+            ("create_collection", {"name": "Product"}, {"name": "Product", "parent": None}),
+            ("rename_collection", {"name": "Product", "new_name": "Products"}, {"name": "Product", "new_name": "Products"}),
+            ("move_to_collection", {"names": ["A"], "collection": "Products"},
+             {"names": ["A"], "collection": "Products", "mode": "move"}),
+        ]
+        for tool, args, _ in calls:
+            r = await self.call(tool, args)
+            self.assertFalse(r.is_error, (tool, r.content))
+        self.assertEqual([q["params"] for q in addon.requests], [expected for _, _, expected in calls])
+
+    async def test_schema_rejects_before_blender(self):
+        addon = self.use_addon({})
+        for tool, args in (("rename_object", {"name": "A", "new_name": ""}),
+                           ("delete_objects", {"names": []}),
+                           ("delete_objects", {"names": [f"x{i}" for i in range(101)]}),
+                           ("move_to_collection", {"names": ["A"], "collection": "C", "mode": "copy"}),
+                           ("duplicate_object", {"name": "A", "offset": [1, 2]})):
+            with self.subTest(tool=tool):
+                self.assertTrue((await self.call(tool, args)).is_error)
+        self.assertEqual(addon.requests, [])
+
+    async def test_delete_waits_for_confirmation(self):
+        addon = self.use_addon({
+            "object.delete": (True, {"status": "awaiting_confirmation", "request_id": "d1", "summary": "Delete 2",
+                                     "preview": {}}),
+            "request.status": [(True, {"status": "awaiting_confirmation"}),
+                               (True, {"status": "executed", "result": {"deleted": ["A", "B"]}})],
+        })
+        r = await self.call("delete_objects", {"names": ["A", "B"], "wait_seconds": 5})
+        self.assertEqual(r.structured_content["status"], "executed")
+        self.assertEqual(addon.requests[0]["params"], {"names": ["A", "B"], "expires_in": 5 + server.REQUEST_GRACE_SECONDS})
+        self.assertNotIn("request.confirm", addon.cmds())
+
+    async def test_delete_refused_by_guard_reaches_the_client(self):
+        err = {"type": "CommandError", "message": "refused: add-ons that run arbitrary Python for AI clients are enabled"}
+        self.use_addon({"object.delete": (False, err)})
+        r = await self.call("delete_objects", {"names": ["A"]})
+        self.assertTrue(r.is_error)
+        self.assertIn("refused: add-ons that run arbitrary Python", r.content[0].text)
 
 
 class TestErrorsAndPassword(MCPTestCase):

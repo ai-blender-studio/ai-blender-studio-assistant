@@ -85,6 +85,26 @@ def get_object(name, scene=None):
     return obj
 
 
+def get_collection(name, scene=None, label="collection"):
+    """A collection in the scene's hierarchy, or the scene's own top collection by its name."""
+    scene = scene or bpy.context.scene
+    text(name, label)
+    if name == scene.collection.name:
+        return scene.collection
+    col = bpy.data.collections.get(name)
+    if col is None or col not in scene.collection.children_recursive:
+        names = [c.name for c in scene.collection.children_recursive]
+        raise CommandError(f"{label}: no collection {name!r} in scene {scene.name!r}; collections: {names}")
+    return col
+
+
+def require_local(datablock, what="it"):
+    """Refuse to change data linked from another .blend file (it would be lost or is read-only)."""
+    if getattr(datablock, "library", None) is not None:
+        raise CommandError(f"{datablock.name!r} is linked from another file ({datablock.library.filepath}); "
+                           f"{what} cannot be changed here")
+
+
 # --- rotation in degrees, whatever the object's rotation mode ---
 
 def get_euler(obj):

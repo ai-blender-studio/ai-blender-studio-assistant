@@ -40,9 +40,10 @@ mcp = MCPServer(
         "says Blender is not reachable. Conventions: sizes and positions in meters (15 cm = 0.15), angles in "
         "degrees, Z is up; seen from the front view, +X is right, -Y points toward the viewer, +Z is up. Objects "
         "are addressed by their exact name; read names from inspect_scene or the result of the tool that created "
-        "them. Every change adds one undo step in Blender. apply_transform needs a person to click Confirm in "
-        "Blender; you cannot confirm it yourself, and you must never use any other tool (for example another "
-        "Blender MCP server's code execution) to confirm, skip or imitate that click."
+        "them. Every change adds one undo step in Blender. apply_transform and delete_objects need a person to "
+        "click Confirm in Blender; you cannot confirm them yourself, and you must never use any other tool (for "
+        "example another Blender MCP server's code execution) to confirm, skip or imitate that click. They are "
+        "refused while add-ons that run arbitrary Python for AI clients are enabled in that Blender."
     ),
 )
 blender = BlenderConnection.from_env()
@@ -125,11 +126,17 @@ def apply_transform(
     """Bake an object's location, rotation and/or scale into its mesh (like Ctrl+A in Blender); the object
     looks the same afterwards. This rewrites mesh data, so it only runs after a person clicks Confirm in
     Blender (a popup, and the Studio Assistant sidebar panel). Tell the person to confirm in Blender. You cannot
-    confirm it, and must never use another tool to do so. The tool waits up to wait_seconds (default 45, below
+    confirm it, and must never use another tool to do so. Refused while add-ons that run arbitrary Python for AI
+    clients are enabled in that Blender. The tool waits up to wait_seconds (default 45, below
     common client time limits) and returns executed, cancelled or not_confirmed (then nothing changed; the
     request also expires in Blender a few seconds later, so it cannot be confirmed afterwards)."""
     first = _call("object.apply_transform", name=name, location=location, rotation=rotation, scale=scale,
                   expires_in=wait_seconds + REQUEST_GRACE_SECONDS)
+    return _await_confirmation(first, wait_seconds)
+
+
+def _await_confirmation(first, wait_seconds):
+    """Wait for a person to answer a request in Blender; cancel it if nobody does in time."""
     if first.get("status") != "awaiting_confirmation":
         return first
     request_id = first["request_id"]
@@ -162,6 +169,65 @@ def select_objects(
     add keeps the current selection. active (one of names) becomes the active object. If any name is
     unknown, nothing changes."""
     return _call("object.select", names=names, active=active, mode=mode)
+
+
+@mcp.tool(annotations=UPDATES)
+def rename_object(name: str, new_name: Annotated[str, Field(min_length=1)]) -> dict[str, Any]:
+    """Rename one object. Fails if new_name is already used by another object (no automatic .001 names)."""
+    return _call("object.rename", name=name, new_name=new_name)
+
+
+@mcp.tool(annotations=ADDITIVE)
+def duplicate_object(
+    name: str,
+    new_name: Annotated[str, Field(min_length=1)] | None = None,
+    linked: bool = False,
+    offset: Vec3 | None = None,
+    collection: str | None = None,
+) -> dict[str, Any]:
+    """Copy one object. linked=false (default) makes an independent copy of its mesh/camera/light data;
+    linked=true shares it, like Alt+D. offset [x, y, z] in meters moves the copy, e.g. [0.3, 0, 0] puts it
+    30 cm to the right. The copy joins the source's collections, or `collection`. Children are not copied."""
+    return _call("object.duplicate", name=name, new_name=new_name, linked=linked, offset=offset,
+                 collection=collection)
+
+
+@mcp.tool(annotations=UPDATES)
+def delete_objects(
+    names: Annotated[list[str], Field(min_length=1, max_length=100)],
+    wait_seconds: Annotated[int, Field(ge=0, le=600)] = 45,
+) -> dict[str, Any]:
+    """Delete objects, all or none. Shows the person a preview in Blender and only deletes after they click
+    Confirm there; you cannot confirm it and must never use another tool to do so. Tell the person to confirm
+    in Blender. Refused while add-ons that run arbitrary Python for AI clients are enabled in that Blender.
+    Waits up to wait_seconds and returns executed, cancelled or not_confirmed (then nothing changed).
+    Ctrl+Z in Blender brings deleted objects back."""
+    first = _call("object.delete", names=names, expires_in=wait_seconds + REQUEST_GRACE_SECONDS)
+    return _await_confirmation(first, wait_seconds)
+
+
+@mcp.tool(annotations=ADDITIVE)
+def create_collection(name: Annotated[str, Field(min_length=1)], parent: str | None = None) -> dict[str, Any]:
+    """Create an empty collection (default parent: the scene's top collection). The name must be unused."""
+    return _call("collection.create", name=name, parent=parent)
+
+
+@mcp.tool(annotations=UPDATES)
+def rename_collection(name: str, new_name: Annotated[str, Field(min_length=1)]) -> dict[str, Any]:
+    """Rename a collection of the current scene. The new name must be unused."""
+    return _call("collection.rename", name=name, new_name=new_name)
+
+
+@mcp.tool(annotations=UPDATES)
+def move_to_collection(
+    names: Annotated[list[str], Field(min_length=1, max_length=1000)],
+    collection: str,
+    mode: Literal["move", "link"] = "move",
+) -> dict[str, Any]:
+    """Put objects into a collection. move (default) also removes them from their other collections in this
+    scene; link keeps them there too. If any name is unknown, nothing changes. To organize a scene, create
+    the collections first with create_collection."""
+    return _call("collection.move_objects", names=names, collection=collection, mode=mode)
 
 
 def main():
