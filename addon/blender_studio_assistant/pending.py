@@ -73,13 +73,17 @@ def _expire():
 
 
 def code_running_addons():
-    """Enabled add-ons from CODE_RUNNING_ADDONS, as 'description (module)'. Reads state only; changes nothing."""
+    """Enabled add-ons from CODE_RUNNING_ADDONS (by display name, or Blender Lab's extension id 'mcp'), as
+    'description (module)'. Reads state only; changes nothing. This is a policy check, not a security boundary:
+    a renamed or unknown code-running add-on is not recognised."""
     shown = {mod.__name__: addon_utils.module_bl_info(mod).get("name") for mod in addon_utils.modules(refresh=False)}
     found = []
     for key in sorted(bpy.context.preferences.addons.keys()):
         name = shown.get(key) or getattr(sys.modules.get(key), "bl_info", {}).get("name")
         if name in CODE_RUNNING_ADDONS:
             found.append(f"{CODE_RUNNING_ADDONS[name]} ({key})")
+        elif key.startswith("bl_ext.") and key.endswith(".mcp"):
+            found.append(f"Blender Lab MCP ({key})")
     return found
 
 
@@ -88,8 +92,11 @@ def require_no_code_running_addons():
     if found:
         raise CommandError(
             f"refused: add-ons that run arbitrary Python for AI clients are enabled in this Blender: {found}. "
-            "They could press Confirm instead of a person, so destructive actions are only allowed in a Blender "
-            "session where they are disabled (Edit > Preferences > Add-ons). Nothing was changed.")
+            "They could press Confirm instead of a person, so destructive actions only run in a Blender session "
+            "where they are not enabled. Nothing was changed. Safest: start Blender with a separate profile that "
+            "has only AI Blender Studio installed (BLENDER_USER_RESOURCES). Disabling them in Edit > Preferences > "
+            "Add-ons also works, but if Save & Load > Auto-Save Preferences is on, that change is saved "
+            "permanently.")
 
 
 def create(summary, lines, preview, action, expires_in=None):

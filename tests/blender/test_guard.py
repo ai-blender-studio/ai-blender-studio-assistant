@@ -45,19 +45,21 @@ def fake_legacy_addon(test):
     test.addCleanup(addon_utils.disable, "bsa_fake_blender_mcp", default_set=True)
 
 
-def fake_extension(test):
-    """Enable a fake extension named 'MCP' (like Blender Lab's) until the test ends."""
-    ext = Path(bpy.utils.user_resource("EXTENSIONS", path="user_default", create=True)) / "bsa_fake_lab"
+def fake_extension(test, ext_id="bsa_fake_lab", name="MCP"):
+    """Enable a fake extension (by default named 'MCP', like Blender Lab's) until the test ends."""
+    ext = Path(bpy.utils.user_resource("EXTENSIONS", path="user_default", create=True)) / ext_id
     ext.mkdir()
     test.addCleanup(shutil.rmtree, ext)
     (ext / "blender_manifest.toml").write_text(
-        'schema_version = "1.0.0"\nid = "bsa_fake_lab"\nversion = "1.0.0"\nname = "MCP"\n'
+        f'schema_version = "1.0.0"\nid = "{ext_id}"\nversion = "1.0.0"\nname = "{name}"\n'
         'tagline = "Fake for tests"\nmaintainer = "tests"\ntype = "add-on"\nblender_version_min = "4.2.0"\n'
         'license = ["SPDX:GPL-3.0-or-later"]\n')
     (ext / "__init__.py").write_text("def register(): pass\ndef unregister(): pass\n")
     addon_utils.modules(refresh=True)
-    test.assertIsNotNone(addon_utils.enable("bl_ext.user_default.bsa_fake_lab", default_set=True))
-    test.addCleanup(addon_utils.disable, "bl_ext.user_default.bsa_fake_lab", default_set=True)
+    module = f"bl_ext.user_default.{ext_id}"
+    test.assertIsNotNone(addon_utils.enable(module, default_set=True))
+    test.addCleanup(addon_utils.disable, module, default_set=True)
+    test.addCleanup(sys.modules.pop, module, None)
 
 
 class TestCodeRunningAddonGuard(ObjectTestCase):
@@ -82,6 +84,16 @@ class TestCodeRunningAddonGuard(ObjectTestCase):
         fake_extension(self)
         self.assertEqual(pending.code_running_addons(), ["Blender Lab MCP (bl_ext.user_default.bsa_fake_lab)"])
         self.assertIn("refused", fails("object.apply_transform", name="T_guard"))
+
+    def test_blender_lab_extension_id_is_recognised_even_if_renamed(self):
+        fake_extension(self, ext_id="mcp", name="Some Other Name")
+        self.assertEqual(pending.code_running_addons(), ["Blender Lab MCP (bl_ext.user_default.mcp)"])
+
+    def test_refusal_message_warns_about_saved_preferences(self):
+        fake_legacy_addon(self)
+        msg = fails("object.apply_transform", name="T_guard")
+        self.assertIn("separate profile", msg)
+        self.assertIn("saved permanently", msg)
 
     def test_enabled_while_waiting_blocks_the_confirm(self):
         rid = run("object.apply_transform", name="T_guard")["request_id"]

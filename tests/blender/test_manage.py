@@ -168,6 +168,20 @@ class TestCollections(CollectionCleanup):
         self.assertEqual([c.name for c in bpy.data.objects["T_m3"].users_collection], ["Collection"])
         self.assertIn("one of", fails("collection.move_objects", names=["T_m3"], collection="T_Product", mode="copy"))
 
+    def test_move_out_of_a_collection_shared_with_another_scene_is_refused(self):
+        run("object.create", objects=[{"type": "cube", "name": "T_m5"}])
+        shared = bpy.data.collections.new("T_shared")
+        bpy.context.scene.collection.children.link(shared)
+        other = bpy.data.scenes.new("T_other2")
+        self.addCleanup(bpy.data.scenes.remove, other)
+        other.collection.children.link(shared)
+        run("collection.move_objects", names=["T_m5"], collection="T_shared")  # into it: fine
+        run("collection.create", name="T_Product")
+        msg = fails("collection.move_objects", names=["T_m5"], collection="T_Product")
+        self.assertIn("which scene(s) ['T_other2'] also use", msg)
+        self.assertEqual([c.name for c in bpy.data.objects["T_m5"].users_collection], ["T_shared"])
+        run("collection.move_objects", names=["T_m5"], collection="T_Product", mode="link")  # link is fine
+
     def test_move_leaves_other_scenes_alone(self):
         run("object.create", objects=[{"type": "cube", "name": "T_m4"}])
         other = bpy.data.scenes.new("T_other")

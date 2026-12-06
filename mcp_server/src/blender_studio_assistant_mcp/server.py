@@ -110,7 +110,8 @@ def transform_object(
 ) -> dict[str, Any]:
     """Move, rotate or scale one object. absolute sets the values; relative changes them: location is added
     (move 20 cm right: location [0.2, 0, 0], mode relative), rotation degrees are added, scale multiplies.
-    scale may be one number (uniform) or [x, y, z]. Give at least one of location, rotation_deg, scale."""
+    scale may be one number (uniform) or [x, y, z]. Give at least one of location, rotation_deg, scale.
+    Values are in the object's parent space; for objects without a parent (the usual case) that is world space."""
     return _call("object.transform", name=name, location=location, rotation_deg=rotation_deg, scale=scale,
                  mode=mode)
 
@@ -187,7 +188,8 @@ def duplicate_object(
 ) -> dict[str, Any]:
     """Copy one object. linked=false (default) makes an independent copy of its mesh/camera/light data;
     linked=true shares it, like Alt+D. offset [x, y, z] in meters moves the copy, e.g. [0.3, 0, 0] puts it
-    30 cm to the right. The copy joins the source's collections, or `collection`. Children are not copied."""
+    30 cm to the right (in the parent's space if the object has a parent). The copy joins the source's
+    collections, or `collection`. Children are not copied."""
     return _call("object.duplicate", name=name, new_name=new_name, linked=linked, offset=offset,
                  collection=collection)
 

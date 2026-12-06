@@ -57,10 +57,16 @@ def rename_collection(name, new_name):
             "undo_step": push_undo(f"AI Blender Studio: rename collection {old} to {new_name}")}
 
 
+def _other_scenes_using(col, scene):
+    return [s.name for s in bpy.data.scenes
+            if s != scene and (col == s.collection or col in s.collection.children_recursive)]
+
+
 def move_to_collection(names, collection, mode="move"):
-    """Put objects into a collection. move: also take them out of every other collection of this scene
-    (collections of other scenes are left alone). link: keep them where they are too. All names are checked
-    first: one unknown name changes nothing."""
+    """Put objects into a collection. move: also take them out of every other collection of this scene;
+    taking them out of a collection that another scene also uses is refused (it would change that scene).
+    link: keep them where they are too. A target collection shared with other scenes shows the objects there
+    as well, as in Blender. All names are checked first: one unknown name changes nothing."""
     choice(mode, "mode", ("move", "link"))
     if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
         raise CommandError("names must be a non-empty list of object names")
@@ -77,6 +83,11 @@ def move_to_collection(names, collection, mode="move"):
             for col in obj.users_collection:
                 if col in in_scene and col != target:
                     require_local(col, "its contents")
+                    shared = _other_scenes_using(col, scene)
+                    if shared:
+                        raise CommandError(
+                            f"{obj.name!r} is in collection {col.name!r}, which scene(s) {shared} also use; moving "
+                            "it out would change them too. Use mode 'link', or move it in those scenes yourself")
     for obj in objs:
         if obj.name not in target.objects:
             target.objects.link(obj)
