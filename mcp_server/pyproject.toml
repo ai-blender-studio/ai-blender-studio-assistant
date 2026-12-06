@@ -1,0 +1,32 @@
+[project]
+name = "blender-studio-assistant-mcp"
+version = "0.1.0"  # keep equal to addon/blender_studio_assistant/blender_manifest.toml (tools/check_repo.py)
+description = "MCP server for the AI Blender Studio Assistant Blender add-on"
+readme = "README.md"
+authors = [{ name = "AI Blender Studio" }]
+requires-python = ">=3.11"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+keywords = ["blender", "mcp", "model-context-protocol", "3d", "automation"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+    "Programming Language :: Python :: 3",
+]
+dependencies = [
+    "mcp>=2.3,<3",
+]
+
+[project.urls]
+Homepage = "https://github.com/ai-blender-studio/ai-blender-studio-assistant"
+Documentation = "https://github.com/ai-blender-studio/ai-blender-studio-assistant/tree/main/docs"
+Issues = "https://github.com/ai-blender-studio/ai-blender-studio-assistant/issues"
+Changelog = "https://github.com/ai-blender-studio/ai-blender-studio-assistant/blob/main/CHANGELOG.md"
+
+[project.scripts]
+blender-studio-assistant-mcp = "blender_studio_assistant_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
