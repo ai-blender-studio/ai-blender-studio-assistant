@@ -59,6 +59,16 @@ class TestTokenFile(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
 
+    def test_existing_folder_permissions_are_never_changed(self):
+        """BSA_TOKEN_FILE may point into a folder the user owns (even their home): leave it as it is."""
+        self.path.parent.mkdir(parents=True)
+        if os.name == "posix":
+            os.chmod(self.path.parent, 0o755)
+        before = stat.S_IMODE(self.path.parent.stat().st_mode)
+        auth.load_or_create(self.path)
+        auth.regenerate(self.path)
+        self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), before)
+
 
 class TestMatches(unittest.TestCase):
     def test_compare(self):

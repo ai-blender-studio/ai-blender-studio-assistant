@@ -36,10 +36,10 @@ def token_path():
 
 def _write(path, token):
     """Write atomically. mkstemp creates the file readable by this user only (0600 on POSIX); on Windows the
-    per-user profile folder's permissions apply."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        os.chmod(path.parent, 0o700)
+    per-user profile folder's permissions apply. A folder that already exists is never changed; one created
+    here gets 0700 on POSIX."""
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".token-")
     try:
         with os.fdopen(fd, "w", encoding="ascii") as f:
