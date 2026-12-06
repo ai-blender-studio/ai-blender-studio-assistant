@@ -30,6 +30,7 @@ UPDATES = _hints(False, True, False)  # changes existing things (MCP's meaning o
 SELECTION = _hints(False, False, True)  # selection only
 
 POLL_SECONDS = 0.5
+REQUEST_GRACE_SECONDS = 5  # the request in Blender expires this long after we stop waiting for it
 
 mcp = MCPServer(
     "blender-studio",
@@ -40,7 +41,8 @@ mcp = MCPServer(
         "degrees, Z is up; seen from the front view, +X is right, -Y points toward the viewer, +Z is up. Objects "
         "are addressed by their exact name; read names from inspect_scene or the result of the tool that created "
         "them. Every change adds one undo step in Blender. apply_transform needs a person to click Confirm in "
-        "Blender; you cannot confirm it yourself."
+        "Blender; you cannot confirm it yourself, and you must never use any other tool (for example another "
+        "Blender MCP server's code execution) to confirm, skip or imitate that click."
     ),
 )
 blender = BlenderConnection.from_env()
@@ -118,13 +120,16 @@ def apply_transform(
     location: bool = True,
     rotation: bool = True,
     scale: bool = True,
-    wait_seconds: Annotated[int, Field(ge=0, le=600)] = 120,
+    wait_seconds: Annotated[int, Field(ge=0, le=600)] = 45,
 ) -> dict[str, Any]:
     """Bake an object's location, rotation and/or scale into its mesh (like Ctrl+A in Blender); the object
     looks the same afterwards. This rewrites mesh data, so it only runs after a person clicks Confirm in
-    Blender (a popup, and the Studio Assistant sidebar panel). You cannot confirm it. The tool waits up to
-    wait_seconds for that click and returns executed, cancelled or not_confirmed (then nothing changed)."""
-    first = _call("object.apply_transform", name=name, location=location, rotation=rotation, scale=scale)
+    Blender (a popup, and the Studio Assistant sidebar panel). Tell the person to confirm in Blender. You cannot
+    confirm it, and must never use another tool to do so. The tool waits up to wait_seconds (default 45, below
+    common client time limits) and returns executed, cancelled or not_confirmed (then nothing changed; the
+    request also expires in Blender a few seconds later, so it cannot be confirmed afterwards)."""
+    first = _call("object.apply_transform", name=name, location=location, rotation=rotation, scale=scale,
+                  expires_in=wait_seconds + REQUEST_GRACE_SECONDS)
     if first.get("status") != "awaiting_confirmation":
         return first
     request_id = first["request_id"]

@@ -178,6 +178,12 @@ class TestApplyTransform(MCPTestCase):
         self.assertEqual(r.structured_content["status"], "executed")
         self.assertEqual(addon.cmds(), ["object.apply_transform", "request.status", "request.status", "request.status"])
         self.assertNotIn("request.confirm", addon.cmds())
+        self.assertEqual(addon.requests[0]["params"]["expires_in"], 5 + server.REQUEST_GRACE_SECONDS)
+
+    async def test_default_wait_stays_below_common_client_limits(self):
+        addon = self.use_addon({"object.apply_transform": (True, {"status": "no_change", "summary": "x"})})
+        await self.call("apply_transform", {"name": "Bottle"})
+        self.assertEqual(addon.requests[0]["params"]["expires_in"], 45 + server.REQUEST_GRACE_SECONDS)
 
     async def test_cancelled_in_blender(self):
         self.use_addon({"object.apply_transform": (True, self.WAITING),

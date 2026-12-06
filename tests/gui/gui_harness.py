@@ -138,6 +138,14 @@ def after_create_again(reply):
     check("create_again_after_undo", reply.get("ok") and "U1" in bpy.data.objects, reply.get("error"))
 
 
+def after_create_two(reply):
+    both = "M1" in bpy.data.objects and "M2" in bpy.data.objects
+    check("create_two_objects", reply.get("ok") and both, reply.get("error"))
+    result = undo()
+    check("one_undo_removes_both", "M1" not in bpy.data.objects and "M2" not in bpy.data.objects
+          and "U1" in bpy.data.objects, result)
+
+
 def after_transform(reply):
     obj = bpy.data.objects["U1"]
     check("transform_from_timer", reply.get("ok") and round3(obj.location) == [0.2, 0.0, 0.0]
@@ -171,7 +179,8 @@ def after_apply_request(reply):
     with window_override():
         op = sorted(bpy.ops.bsa.request_confirm(request_id=state["request_id"] or ""))
     obj = bpy.data.objects["U1"]
-    check("confirm_button_applies", op == ["FINISHED"] and round3(obj.scale) == [1.0, 1.0, 1.0]
+    # The operator, not a click: buttons are never pressed in this test.
+    check("confirm_operator_applies", op == ["FINISHED"] and round3(obj.scale) == [1.0, 1.0, 1.0]
           and world_verts("U1") == state["verts_scaled"], f"{op} scale={round3(obj.scale)}")
     result = undo()
     obj = bpy.data.objects["U1"]
@@ -194,6 +203,8 @@ STEPS = [
     ("create", "object.create", {"objects": [{"type": "cube", "name": "U1", "dimensions": [1, 2, 0.5]}]}, after_create),
     ("create_again", "object.create", {"objects": [{"type": "cube", "name": "U1", "dimensions": [1, 2, 0.5]}]},
      after_create_again),
+    ("create_two", "object.create", {"objects": [{"type": "uv_sphere", "name": "M1"}, {"type": "cone", "name": "M2"}]},
+     after_create_two),
     ("transform", "object.transform", {"name": "U1", "location": [0.2, 0, 0], "rotation_deg": [0, 0, 45]},
      after_transform),
     ("select", "object.select", {"names": ["U1"], "active": "U1"}, after_select),

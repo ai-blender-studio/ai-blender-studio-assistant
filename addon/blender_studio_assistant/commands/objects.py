@@ -223,12 +223,15 @@ def _close(a, b, tol=1e-6):
     return all(abs(a[i][j] - b[i][j]) <= tol for i in range(4) for j in range(4))
 
 
-def apply_transform(name, location=True, rotation=True, scale=True):
+def apply_transform(name, location=True, rotation=True, scale=True, expires_in=None):
     """Bake the chosen transform parts into the mesh so the object looks the same with those parts reset.
-    Does not act: returns a request that a person confirms in Blender (pending.py)."""
+    Does not act: returns a request that a person confirms in Blender (pending.py). expires_in (seconds) ends
+    the request when the caller stops waiting, so it cannot be confirmed later without the caller knowing."""
     flags = (boolean(location, "location"), boolean(rotation, "rotation"), boolean(scale, "scale"))
     if not any(flags):
         raise CommandError("choose at least one of location, rotation, scale to apply")
+    if expires_in is not None:
+        number(expires_in, "expires_in", minimum=1, maximum=3600)
     obj = get_object(name)
     _check_applicable(obj)
     basis = obj.matrix_basis.copy()
@@ -257,7 +260,7 @@ def apply_transform(name, location=True, rotation=True, scale=True):
         bpy.context.view_layer.update()
         return {"object": object_summary(o), "undo_step": push_undo(f"AI Blender Studio: apply transform to {obj_name}")}
 
-    req = pending.create(f"Apply {', '.join(parts)} of '{obj_name}'", lines, preview, action)
+    req = pending.create(f"Apply {', '.join(parts)} of '{obj_name}'", lines, preview, action, expires_in)
     return {"status": pending.WAITING, "request_id": req.id, "summary": req.summary, "preview": preview,
             "how_to_confirm": pending.HOW_TO_CONFIRM}
 

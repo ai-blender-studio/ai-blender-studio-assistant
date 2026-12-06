@@ -2,24 +2,27 @@
 """Requests that a person must confirm in Blender before they run.
 
 A command that rewrites or removes data does not act: it creates a request holding a summary, a preview and the
-action, and returns the request id. Only the Confirm button in Blender's UI (operator bsa.request_confirm) runs
-the action; no socket command can confirm, so an AI client cannot approve its own request. Socket commands can
-only read a request's status or cancel it.
+action, and returns the request id. The action runs only through the add-on's Confirm operator
+(bsa.request_confirm), which the Confirm button calls. No socket command can confirm, so a client of this
+add-on cannot approve its own request; socket commands can only read a request's status or cancel it.
 
-Limit, stated honestly: any code running inside the same Blender (for example another add-on that executes
-arbitrary Python) could call the confirm operator too. This add-on cannot tell a click from such a call.
+Limit, stated honestly: any Python running inside the same Blender (for example another add-on that executes
+arbitrary code for an AI) can call the Confirm operator too, and this add-on cannot tell that from a click.
+Genuine human confirmation therefore holds only in a Blender session without such code-executing add-ons.
 
-Everything here runs on Blender's main thread (commands via the timer pump, operators via the UI): no locking.
+Requests are cancelled when another file is opened (load_pre handler), so a request can never act on a
+different project. Everything here runs on Blender's main thread: no locking.
 """
 
 import secrets
 import time
 
 import bpy
+from bpy.app.handlers import persistent
 
 from .commands.base import CommandError
 
-EXPIRY_SECONDS = 600  # a request nobody answered is cancelled after 10 minutes
+EXPIRY_SECONDS = 600  # default lifetime of a request nobody answered; callers usually pass a shorter one
 MAX_WAITING = 10
 MAX_KEPT = 50  # finished requests kept for status queries
 
@@ -29,15 +32,15 @@ HOW_TO_CONFIRM = ("A person must confirm this in Blender: the popup that just ap
 
 
 class Request:
-    __slots__ = ("id", "summary", "lines", "preview", "action", "created", "status", "result", "error")
+    __slots__ = ("id", "summary", "lines", "preview", "action", "deadline", "status", "result", "error")
 
-    def __init__(self, summary, lines, preview, action):
+    def __init__(self, summary, lines, preview, action, expires_in):
         self.id = secrets.token_hex(4)
         self.summary = summary
         self.lines = list(lines)
         self.preview = preview
         self.action = action
-        self.created = time.monotonic()
+        self.deadline = time.monotonic() + expires_in
         self.status = WAITING
         self.result = None
         self.error = None
@@ -49,7 +52,7 @@ _requests = {}  # id -> Request, oldest first
 def _expire():
     now = time.monotonic()
     for req in _requests.values():
-        if req.status == WAITING and now - req.created > EXPIRY_SECONDS:
+        if req.status == WAITING and now > req.deadline:
             req.status = "expired"
             req.action = None
     finished = [rid for rid, r in _requests.items() if r.status != WAITING]
@@ -57,13 +60,13 @@ def _expire():
         del _requests[rid]
 
 
-def create(summary, lines, preview, action):
-    """Register a request; action() runs only after a confirm in Blender's UI."""
+def create(summary, lines, preview, action, expires_in=None):
+    """Register a request; action() runs only through the Confirm operator, before expires_in seconds pass."""
     _expire()
     if len(waiting()) >= MAX_WAITING:
         raise CommandError(f"{MAX_WAITING} requests are already waiting for confirmation in Blender; "
                            "confirm or cancel them first")
-    req = Request(summary, lines, preview, action)
+    req = Request(summary, lines, preview, action, EXPIRY_SECONDS if expires_in is None else expires_in)
     _requests[req.id] = req
     _redraw()
     _popup(req)
@@ -83,7 +86,8 @@ def describe(req):
     out = {"request_id": req.id, "status": req.status, "summary": req.summary, "preview": req.preview}
     if req.status == "executed":
         out["result"] = req.result
-        out["confirmed_in"] = "Blender UI (Studio Assistant confirm button)"
+        out["confirmed_via"] = ("the add-on's Confirm operator: normally the Confirm button in Blender, but any "
+                                "Python running in this Blender (for example another add-on) can also trigger it")
     if req.error:
         out["error"] = req.error
     return out
@@ -120,6 +124,15 @@ def cancel(request_id):
 def clear():
     """Forget everything (add-on unregister, tests)."""
     _requests.clear()
+
+
+@persistent
+def on_load_pre(*_args):
+    """Another file is being opened (or File > New): cancel every waiting request, so none can act on it."""
+    for req in waiting():
+        req.status = "cancelled"
+        req.error = "another file was opened in Blender before anyone confirmed"
+        req.action = None
 
 
 def _redraw():

@@ -49,7 +49,8 @@ class TestApplyTransform(ObjectTestCase):
         status = run("request.status", request_id=rid)
         self.assertEqual(status["status"], "executed")
         self.assertTrue(status["result"]["undo_step"])
-        self.assertIn("Blender UI", status["confirmed_in"])
+        self.assertIn("Confirm operator", status["confirmed_via"])
+        self.assertIn("any Python running in this Blender", status["confirmed_via"])  # no overclaiming
 
     def test_apply_scale_only_keeps_the_rest(self):
         before = world_vertices(bpy.data.objects["T_apply"])
@@ -77,6 +78,20 @@ class TestApplyTransform(ObjectTestCase):
         with mock.patch.object(time, "monotonic", return_value=time.monotonic() + pending.EXPIRY_SECONDS + 1):
             self.assertEqual(run("request.status", request_id=rid)["status"], "expired")
         self.assertIn("not waiting", str(self._confirm_error(rid)))
+
+    def test_caller_deadline(self):
+        rid = run("object.apply_transform", name="T_apply", expires_in=50)["request_id"]
+        with mock.patch.object(time, "monotonic", return_value=time.monotonic() + 51):
+            self.assertEqual(run("request.status", request_id=rid)["status"], "expired")
+        self.assertIn("at least 1", fails("object.apply_transform", name="T_apply", expires_in=0))
+
+    def test_opening_another_file_cancels_waiting_requests(self):
+        rid = run("object.apply_transform", name="T_apply")["request_id"]
+        pending.on_load_pre(None)  # what Blender calls before File > Open / New
+        status = run("request.status", request_id=rid)
+        self.assertEqual(status["status"], "cancelled")
+        self.assertIn("another file was opened", status["error"])
+        self.assertTrue(close(bpy.data.objects["T_apply"].scale, [2, 1, 3]))
 
     def test_object_changed_while_waiting(self):
         rid = run("object.apply_transform", name="T_apply")["request_id"]

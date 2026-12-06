@@ -74,7 +74,8 @@ class BSA_OT_regenerate_token(bpy.types.Operator):
 
 
 class BSA_OT_request_confirm(bpy.types.Operator):
-    """Run this AI request now. Only this button can approve a request; the AI cannot"""
+    """Run this AI request now. Requests from AI Blender Studio's server cannot confirm themselves; note that any
+    Python running in this Blender (for example another add-on) could also trigger this"""
 
     bl_idname = "bsa.request_confirm"
     bl_label = "Confirm"
@@ -156,10 +157,14 @@ _classes = (BSA_AddonPreferences, BSA_OT_server_start, BSA_OT_server_stop, BSA_O
 def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
+    if pending.on_load_pre not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(pending.on_load_pre)
 
 
 def unregister():
     server.stop()
+    if pending.on_load_pre in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(pending.on_load_pre)
     pending.clear()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)
