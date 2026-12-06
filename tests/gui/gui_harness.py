@@ -6,7 +6,9 @@ shared password), and the bpy.app.timers pump on the main thread. Then, for ever
 it works from the timer AND that one Ctrl+Z (ed.undo) takes it back: create, transform, select, apply_transform,
 rename, duplicate, delete, create/rename collection, move to collection, create/update/assign material (replace_all:
 slots and face assignment both come back), create/set/frame camera (the scene camera, the transform and the ortho
-scale come back), create/update light and three-point lighting. Destructive requests are confirmed by
+scale come back), create/update light and three-point lighting. Then a whole perfume-bottle workflow (18 calls, one
+of them refused) is undone one Ctrl+Z at a time, each landing exactly on the scene before that call, and redone.
+Destructive requests are confirmed by
 calling the Confirm operator (what the button calls); no button is clicked.
 
 The probe command below is registered by this test only; it is not part of the add-on.
@@ -371,6 +373,87 @@ def after_three_point(reply):
     check("three_point_from_timer", reply.get("ok") and all(n in bpy.data.objects for n in THREE), reply.get("error"))
     result = undo()
     check("undo_three_point", not any(n in bpy.data.objects for n in THREE), result)
+    state["walk"] = [snapshot()]  # the scene before the perfume workflow below
+
+
+# --- a whole workflow, then undone step by step and redone (one Ctrl+Z per tool call, none for a refusal) ---
+
+def snapshot():
+    """Everything the workflow touches; objects are looked up fresh (undo replaces Blender's data)."""
+    def r(values):
+        return tuple(round(v, 5) for v in values)
+
+    objects = {}
+    for o in bpy.data.objects:
+        extra = (round(o.data.energy, 4) if o.type == "LIGHT" else round(o.data.lens, 4) if o.type == "CAMERA"
+                 else len(o.data.vertices) if o.type == "MESH" else None)
+        objects[o.name] = (o.type, r(o.location), r(o.rotation_euler), r(o.scale), r(o.dimensions),
+                           tuple(s.material.name if s.material else None for s in o.material_slots),
+                           tuple(sorted(c.name for c in o.users_collection)), extra)
+    scene = bpy.context.scene
+    return {"objects": objects, "collections": sorted(bpy.data.collections.keys()),
+            "materials": sorted(bpy.data.materials.keys()), "camera": scene.camera.name if scene.camera else None}
+
+
+def redo():
+    with window_override():
+        return sorted(bpy.ops.ed.redo())
+
+
+def after_walk_step(reply):
+    check(f"walk_{len(state['walk'])}_ok", reply.get("ok"), reply.get("error"))
+    state["walk"].append(snapshot())
+
+
+def after_walk_apply(reply):
+    rid = (reply.get("result") or {}).get("request_id") or ""
+    with window_override():
+        op = sorted(bpy.ops.bsa.request_confirm(request_id=rid))  # the Confirm button's operator
+    check("walk_apply_confirmed", op == ["FINISHED"] and round(bpy.data.objects["P Cap"].scale[2], 4) == 1, op)
+    state["walk"].append(snapshot())
+
+
+def after_walk_refused(reply):
+    check("walk_refusal_changes_nothing", not reply.get("ok") and snapshot() == state["walk"][-1], reply)
+
+
+def after_walk(reply):
+    snaps = state["walk"]
+    steps = len(snaps) - 1
+    limit = bpy.context.preferences.edit.undo_steps
+    check("walk_fits_undo_limit", limit >= steps, f"{steps} steps, undo_steps={limit}")
+    back = [undo() == ["FINISHED"] and snapshot() == snaps[steps - i] for i in range(1, steps + 1)]
+    check("walk_undo_each_step", all(back), back)  # the refusal added no step: undo i lands on snapshot i-1
+    forward = [redo() == ["FINISHED"] and snapshot() == snaps[i] for i in range(1, steps + 1)]
+    check("walk_redo_each_step", all(forward), forward)
+
+
+PARTS = ["P Body", "P Neck", "P Cap"]
+WALK = [
+    ("p_create", "object.create", {"objects": [
+        {"type": "cube", "name": "P Body", "dimensions": [0.06, 0.035, 0.075], "location": [5, 0, 0.0375]},
+        {"type": "cylinder", "name": "P Neck", "dimensions": [0.014, 0.014, 0.01], "location": [5, 0, 0.08]}]},
+     after_walk_step),
+    ("p_cap", "object.duplicate", {"name": "P Neck", "new_name": "P Cap", "offset": [0, 0, 0.02]}, after_walk_step),
+    ("p_cap_scale", "object.transform", {"name": "P Cap", "scale": [1.7142857, 1.7142857, 3]}, after_walk_step),
+    ("p_cap_apply", "object.apply_transform", {"name": "P Cap", "location": False}, after_walk_apply),
+    ("p_rename", "object.rename", {"name": "P Body", "new_name": "P Bottle Body"}, after_walk_step),
+    ("p_rename_back", "object.rename", {"name": "P Bottle Body", "new_name": "P Body"}, after_walk_step),
+    ("p_collection", "collection.create", {"name": "P Bottle"}, after_walk_step),
+    ("p_move", "collection.move_objects", {"names": PARTS, "collection": "P Bottle"}, after_walk_step),
+    ("p_material", "material.create", {"name": "P Glass", "base_color": "#E8F4F8", "alpha": 0.25}, after_walk_step),
+    ("p_assign", "material.assign", {"material": "P Glass", "objects": ["P Body"]}, after_walk_step),
+    ("p_refused", "material.assign", {"material": "P Glass", "objects": ["P Neck", "Nope"]}, after_walk_refused),
+    ("p_update", "material.update", {"name": "P Glass", "roughness": 0.1}, after_walk_step),
+    ("p_camera", "camera.create", {"name": "P Cam", "lens_mm": 85}, after_walk_step),
+    ("p_frame", "camera.frame", {"objects": PARTS, "camera": "P Cam", "view": "hero"}, after_walk_step),
+    ("p_scene_camera", "camera.set", {"name": "P Cam", "make_scene_camera": True}, after_walk_step),
+    ("p_lights", "light.three_point", {"objects": PARTS, "camera": "P Cam", "name_prefix": "P "}, after_walk_step),
+    ("p_accent", "light.create", {"name": "P Accent", "type": "spot", "location": [5.2, -0.2, 0.3],
+                                  "target": "P Cap", "power": 2}, after_walk_step),
+    ("p_dim", "light.update", {"name": "P Accent", "power": 1}, after_walk_step),
+    ("p_walk", "ping", {}, after_walk),
+]
 
 
 def after_wrong_password(reply):
@@ -416,6 +499,7 @@ STEPS = [
                                      "target": "U1"}, after_light_again),
     ("light_update", "light.update", {"name": "Lamp", "power": 800, "spot_size_deg": 30}, after_light_update),
     ("three_point", "light.three_point", {"objects": ["U1"], "camera": "Shot"}, after_three_point),
+    *WALK,
     ("inspect", "scene.inspect", {"include_objects": False}, None),
     ("wrong_password", "ping", {}, after_wrong_password),
 ]
@@ -475,7 +559,8 @@ def evaluate():
     pong = replies.get("ping", {}).get("result") or {}
     check("ping_through_timer", pong.get("pong") and pong.get("background") is False and pong.get("protocol") == 2)
     count = (replies.get("inspect", {}).get("result") or {}).get("object_count")
-    check("inspect_after_all_steps", count == 6, f"object_count={count}")  # Cube, Camera, Light, U1, Shot, Lamp
+    # Cube, Camera, Light, U1, Shot, Lamp + the redone workflow: 3 bottle parts, P Cam, 3 lights, P Accent
+    check("inspect_after_all_steps", count == 14, f"object_count={count}")
     srv_module = state["server"]
     stop = bpy.ops.bsa.server_stop()
     check("stop_operator", stop == {"FINISHED"} and srv_module.current() is None
