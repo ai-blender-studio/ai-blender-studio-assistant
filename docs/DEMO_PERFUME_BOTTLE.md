@@ -40,7 +40,11 @@ On Linux or macOS use `export` and `.venv/bin/python`. With `BSA_DEMO_OUT` set, 
 | `calls.json` | every tool call made, with its arguments and its full result |
 
 `REQUIRE_EEVEE=1` makes an EEVEE render that cannot run (for example, no GPU or no OpenGL) a failure; without it
-that one test is reported as skipped, with the reason.
+that one test is reported as skipped, with the reason. CI sets it.
+
+The two pictures in the README are made from this `perfume_bottle.blend` by
+[`tools/docs_visuals.py`](../tools/docs_visuals.py): a Cycles render with more samples, and a screenshot of a real
+Blender window with the add-on's panel and a request waiting for Confirm.
 
 ## The workflow
 
