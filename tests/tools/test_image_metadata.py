@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import image_metadata  # noqa: E402
 
-SECRET = b"C:\\Users\\someone\\AppData\\Local\\Temp\\private_project.blend"
+FAKE_LOCAL_PATH = b"C:\\Users\\someone\\AppData\\Local\\Temp\\private_project.blend"
 
 
 def seg(marker, payload):
@@ -27,7 +27,7 @@ TABLES = seg(0xDB, b"\x00" + bytes(range(64))) + seg(0xC0, b"\x08\x00\x10\x00\x1
     seg(0xC4, b"\x00" + bytes(16))
 SOS = seg(0xDA, b"\x01\x01\x00\x00\x3f\x00")
 SCAN = b"\x12\x34\xff\x00\x56\xff\xd0\x78\x9a"  # pixel data with a stuffed 0xFF00 and a restart marker in it
-BLENDER_COMMENTS = seg(0xFE, b"Blender:File:" + SECRET) + seg(0xFE, b"Blender:Date:2026/12/06 23:10:30")
+BLENDER_COMMENTS = seg(0xFE, b"Blender:File:" + FAKE_LOCAL_PATH) + seg(0xFE, b"Blender:Date:2026/12/06 23:10:30")
 EXIF = seg(0xE1, b"Exif\0\0MM\0*\0\0\0\x08")
 NEOGEO = seg(0xE1, b"NeoGeo\0\0\0Z")
 
@@ -63,7 +63,7 @@ class TestImageMetadata(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def assert_no_secret(self, leaks):
+    def assert_not_repeated(self, leaks):
         text = " ".join(leaks)
         for word in ("someone", "Users", "private_project", "AppData", "2026"):
             self.assertNotIn(word, text)  # reports never repeat the metadata, so CI logs do not publish it
@@ -81,7 +81,7 @@ class TestImageMetadata(unittest.TestCase):
         self.assertEqual(sum("JPEG comment (COM)" in leak for leak in leaks), 2)
         self.assertTrue(any("APP1 segment (NeoGeo)" in leak for leak in leaks))
         self.assertTrue(any("APP1 segment (Exif)" in leak for leak in leaks))
-        self.assert_no_secret(leaks)
+        self.assert_not_repeated(leaks)
         self.assertEqual(len(image_metadata.strip(path)), 4)
         self.assertEqual(path.read_bytes(), jpeg())  # everything else, pixel data included, byte for byte
         self.assertEqual(image_metadata.find_leaks(path), [])
@@ -93,36 +93,36 @@ class TestImageMetadata(unittest.TestCase):
         self.assertEqual(path.read_bytes(), jpeg(scans=2))
 
     def test_data_after_the_image(self):
-        path = self.file(jpeg(tail=SECRET))
-        self.assertEqual(image_metadata.find_leaks(path), [f"data after the end of the image, {len(SECRET)} bytes"])
+        path = self.file(jpeg(tail=FAKE_LOCAL_PATH))
+        self.assertEqual(image_metadata.find_leaks(path), [f"data after the end of the image, {len(FAKE_LOCAL_PATH)} bytes"])
         image_metadata.strip(path)
         self.assertEqual(path.read_bytes(), jpeg())
 
     def test_local_path_inside_kept_colour_profile(self):
-        data = jpeg(icc=seg(0xE2, b"ICC_PROFILE\0\x01\x01desc " + SECRET))
+        data = jpeg(icc=seg(0xE2, b"ICC_PROFILE\0\x01\x01desc " + FAKE_LOCAL_PATH))
         path = self.file(data)
         leaks = image_metadata.find_leaks(path)
         self.assertEqual(len(leaks), 1)
         self.assertIn("looks like a local path", leaks[0])
-        self.assert_no_secret(leaks)
+        self.assert_not_repeated(leaks)
         with self.assertRaises(ValueError):
             image_metadata.strip(path)
         self.assertEqual(path.read_bytes(), data)  # left as it was
 
     def test_png_text_chunks_are_found_and_removed(self):
-        extra = [chunk(b"tEXt", b"Comment\0" + SECRET), chunk(b"iTXt", b"Source\0\0\0\0\0" + SECRET),
+        extra = [chunk(b"tEXt", b"Comment\0" + FAKE_LOCAL_PATH), chunk(b"iTXt", b"Source\0\0\0\0\0" + FAKE_LOCAL_PATH),
                  chunk(b"tIME", b"\x07\xea\x0c\x06\x17\x0a\x1e"), chunk(b"eXIf", b"MM\0*\0\0\0\x08"),
                  chunk(b"pHYs", b"\0\0\x0b\x12\0\0\x0b\x12\x01")]
         path = self.file(png(*extra), "image.png")
         leaks = image_metadata.find_leaks(path)
         self.assertEqual([leak.split(" chunk")[0] for leak in leaks], ["PNG tEXt", "PNG iTXt", "PNG tIME", "PNG eXIf"])
-        self.assert_no_secret(leaks)
+        self.assert_not_repeated(leaks)
         image_metadata.strip(path)
         self.assertEqual(path.read_bytes(), png(extra[-1]))  # pHYs (pixel size) stays
         self.assertEqual(image_metadata.find_leaks(path), [])
 
     def test_png_local_path_inside_colour_profile(self):
-        path = self.file(png(icc=chunk(b"iCCP", b"x\0\0" + zlib.compress(b"desc " + SECRET))), "image.png")
+        path = self.file(png(icc=chunk(b"iCCP", b"x\0\0" + zlib.compress(b"desc " + FAKE_LOCAL_PATH))), "image.png")
         self.assertIn("looks like a local path", image_metadata.find_leaks(path)[0])
         with self.assertRaises(ValueError):
             image_metadata.strip(path)

@@ -44,8 +44,8 @@ class TestDocsImages(unittest.TestCase):
             docs_visuals.render_still(bpy.app.binary_path, blend, docs, quick=True)
             data = docs.read_bytes()
             self.assertEqual(image_metadata.find_leaks(docs), [])
-            for secret in (b"private_project", tmp.encode(), Path(tmp).name.encode(), b"Blender:"):
-                self.assertNotIn(secret, data)
+            for leaked in (b"private_project", tmp.encode(), Path(tmp).name.encode(), b"Blender:"):
+                self.assertNotIn(leaked, data)
             self.assertEqual(data[:2] + data[-2:], b"\xff\xd8\xff\xd9")  # still a whole JPEG
 
 
