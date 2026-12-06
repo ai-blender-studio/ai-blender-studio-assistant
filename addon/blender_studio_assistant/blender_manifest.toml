@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "blender_studio_assistant"
-version = "0.1.0"
+version = "0.2.0"
 name = "AI Blender Studio Assistant"
 tagline = "Typed MCP tools for repetitive studio tasks"
 maintainer = "AI Blender Studio"
@@ -19,3 +19,4 @@ tags = ["Development"]
 
 [permissions]
 network = "Local TCP server on 127.0.0.1 for MCP client communication"
+files = "Shared password file in the user's configuration folder"

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
   workflow_dispatch:
 
@@ -56,27 +56,64 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install libraries Blender links against
+      - name: Install libraries Blender links against, a virtual display and software OpenGL (for EEVEE)
         run: >-
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+          xvfb xauth libglx-mesa0 libgl1-mesa-dri libegl-mesa0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/blender-downloads
           key: blender-${{ matrix.blender }}-linux-x64
       - name: Install Blender ${{ matrix.blender }} (checksum-verified)
         id: blender
-        run: echo "bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})" >> "$GITHUB_OUTPUT"
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
       - name: Add-on tests (throwaway Blender, factory settings)
         run: python tests/run_blender_tests.py "${{ steps.blender.outputs.bin }}"
-      - name: Set up uv for the end-to-end test
-        if: matrix.blender == '5.3.0'
+      - name: Set up uv for the end-to-end tests
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - name: End-to-end test (MCP client -> MCP server -> Blender)
-        if: matrix.blender == '5.3.0'
+      - name: End-to-end tests (MCP client -> MCP server -> Blender; perfume-bottle workflow; Cycles and EEVEE)
         working-directory: mcp_server
         env:
           BLENDER_BIN: ${{ steps.blender.outputs.bin }}
+          REQUIRE_E2E: "1" # a missing Blender fails the job instead of skipping the test
+          LIBGL_ALWAYS_SOFTWARE: "1" # EEVEE renders through Mesa's software OpenGL on the virtual display
+          REQUIRE_EEVEE: "1" # it works there (CI run #12, all three versions): an EEVEE that stops working fails
         run: |
           uv sync --locked
-          uv run python -m unittest discover -s ../tests/e2e -v
+          xvfb-run -a -s "-screen 0 1280x800x24" uv run python -m unittest discover -s ../tests/e2e -v
+
+  gui:
+    # A real Blender window (not --background) on a virtual display, so commands run through bpy.app.timers
+    # exactly as in a user's Blender. Software OpenGL (Mesa llvmpipe); no GPU needed.
+    name: GUI timer test (Blender ${{ matrix.blender }})
+    strategy:
+      fail-fast: false
+      matrix:
+        blender: ["5.0.0", "5.1.1", "5.3.0"]
+    runs-on: ubuntu-latest
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install libraries Blender links against, a virtual display and software OpenGL
+        run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+          xvfb xauth libglx-mesa0 libgl1-mesa-dri libegl-mesa0
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/blender-downloads
+          key: blender-${{ matrix.blender }}-linux-x64
+      - name: Install Blender ${{ matrix.blender }} (checksum-verified)
+        id: blender
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+      - name: GUI timer test (real window on a virtual display)
+        run: xvfb-run -a -s "-screen 0 1280x800x24" python tests/run_gui_tests.py "${{ steps.blender.outputs.bin }}"

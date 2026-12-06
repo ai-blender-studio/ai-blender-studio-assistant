@@ -5,7 +5,7 @@ from collections import Counter
 
 import bpy
 
-from .base import CommandError, get_scene
+from .base import CommandError, degrees, get_euler, get_scene
 
 
 def _vec(v):
@@ -20,7 +20,7 @@ def _collection_tree(col):
     }
 
 
-def _object_summary(obj):
+def object_summary(obj):
     return {
         "name": obj.name,
         "type": obj.type,
@@ -29,6 +29,7 @@ def _object_summary(obj):
         "collections": [c.name for c in obj.users_collection],
         "location": _vec(obj.location),
         "rotation_euler": _vec(obj.rotation_euler),
+        "rotation_deg": degrees(get_euler(obj)),
         "rotation_mode": obj.rotation_mode,
         "scale": _vec(obj.scale),
         "dimensions": _vec(obj.dimensions),
@@ -58,6 +59,6 @@ def inspect_scene(scene=None, include_objects=True, limit=200):
         "collections": _collection_tree(sc.collection),
     }
     if include_objects:
-        out["objects"] = [_object_summary(o) for o in objects[:limit]]
+        out["objects"] = [object_summary(o) for o in objects[:limit]]
         out["objects_truncated"] = len(objects) > limit
     return out

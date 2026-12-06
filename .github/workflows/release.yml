@@ -1,11 +1,12 @@
 name: Release
 
-# Pushing a tag vX.Y.Z builds and tests the release, then creates a DRAFT GitHub release.
-# A maintainer reviews the draft and publishes it by hand.
+# Run by hand: Actions › Release › Run workflow, on the branch or commit to release. It checks that the version
+# (from the add-on manifest) is consistent and not released yet, runs every test suite, builds the artifacts and
+# creates a DRAFT GitHub release vX.Y.Z targeting this exact commit. It pushes no tag: GitHub creates the tag when a
+# maintainer publishes the draft. (GitHub offers "Run workflow" only once this file is on the default branch.)
 
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,35 +26,62 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Tag, versions, LICENSE and CHANGELOG agree
-        run: python tools/check_repo.py "$GITHUB_REF_NAME"
-      - name: Install libraries Blender links against
+      - name: Version, LICENSE and CHANGELOG agree, and this version is not released yet
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('addon/blender_studio_assistant/blender_manifest.toml', 'rb'))['version'])")
+          tag="v$version"
+          python tools/check_repo.py "$tag"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::a release $tag already exists (draft or published); raise the version first"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+            echo "::error::the tag $tag already exists; raise the version first"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Install libraries Blender links against, a virtual display and software OpenGL (for EEVEE)
         run: >-
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
+          xvfb xauth libglx-mesa0 libgl1-mesa-dri libegl-mesa0
       - name: Install Blender (checksum-verified)
         id: blender
-        run: echo "bin=$(bash tools/ci/install_blender.sh "$BUILD_BLENDER")" >> "$GITHUB_OUTPUT"
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh "$BUILD_BLENDER")
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.BUILD_UV }}
       - name: Test before building
         env:
           BLENDER_BIN: ${{ steps.blender.outputs.bin }}
+          REQUIRE_E2E: "1"
+          REQUIRE_EEVEE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           python tests/run_blender_tests.py "$BLENDER_BIN"
+          xvfb-run -a -s "-screen 0 1280x800x24" python tests/run_gui_tests.py "$BLENDER_BIN"
           cd mcp_server
           uv sync --locked
           uv run python -m unittest discover -s ../tests/mcp -v
-          uv run python -m unittest discover -s ../tests/e2e -v
+          xvfb-run -a -s "-screen 0 1280x800x24" uv run python -m unittest discover -s ../tests/e2e -v
       - name: Build artifacts and SHA256SUMS
         run: python tools/build_release.py --blender "${{ steps.blender.outputs.bin }}" --out dist
       - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           awk -v head="## [${version}]" 'index($0, head) == 1 {on = 1; next} /^## \[/ {on = 0} on' CHANGELOG.md > notes.md
+          # Relative links would resolve against the releases page: point them at the files of this tag.
+          python -c "import os, re; t = open('notes.md', encoding='utf-8').read(); base = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/blob/' + os.environ['TAG'] + '/'; open('notes.md', 'w', encoding='utf-8').write(re.sub(r'\]\((?![a-z]+://|#)([^)]+)\)', lambda m: '](' + base + m.group(1) + ')', t))"
           cat notes.md
-      - name: Create draft release
+      - name: Create the draft release (the tag is created only when a maintainer publishes it)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create "$TAG" dist/* --draft --target "$GITHUB_SHA" --title "$TAG" --notes-file notes.md

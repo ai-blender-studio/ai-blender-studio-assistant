@@ -1,6 +1,6 @@
 [project]
 name = "blender-studio-assistant-mcp"
-version = "0.1.0"  # keep equal to addon/blender_studio_assistant/blender_manifest.toml (tools/check_repo.py)
+version = "0.2.0"  # keep equal to addon/blender_studio_assistant/blender_manifest.toml (tools/check_repo.py)
 description = "MCP server for the AI Blender Studio Assistant Blender add-on"
 readme = "README.md"
 authors = [{ name = "AI Blender Studio" }]
@@ -28,5 +28,5 @@ Changelog = "https://github.com/ai-blender-studio/ai-blender-studio-assistant/bl
 blender-studio-assistant-mcp = "blender_studio_assistant_mcp.server:main"
 
 [build-system]
-requires = ["uv_build>=0.11,<0.12"]
+requires = ["uv_build>=0.11,<0.14"]  # local and release builds use 0.11.33 (BUILD_UV), CI uses the latest 0.13
 build-backend = "uv_build"

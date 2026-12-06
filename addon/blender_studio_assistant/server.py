@@ -3,6 +3,8 @@
 
 In the Blender UI a bpy.app.timers callback calls pump(). Tests call pump() directly, because timers
 do not fire in `blender --background --python` (Blender exits when the script ends).
+
+Every request must carry the shared password (auth.py); the socket thread checks it before anything is queued.
 """
 
 import queue
@@ -11,7 +13,7 @@ import threading
 
 import bpy
 
-from . import protocol
+from . import auth, protocol
 from .commands import dispatch
 
 DEFAULT_HOST = "127.0.0.1"
@@ -31,9 +33,11 @@ class _Job:
 
 
 class Server:
-    def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT):
+    def __init__(self, host=DEFAULT_HOST, port=DEFAULT_PORT, token=None):
+        """token: the shared password; None reads (or creates) it from auth.token_path() at start()."""
         self.host = host
         self.port = port
+        self._token = token
         self._sock = None
         self._accept_thread = None
         self._jobs = queue.Queue()
@@ -45,10 +49,16 @@ class Server:
     def running(self):
         return self._sock is not None
 
+    def set_token(self, token):
+        """Use a new shared password from now on (after it was regenerated)."""
+        self._token = token
+
     def start(self):
-        """Bind and start accepting. Raises OSError if the port is taken."""
+        """Bind and start accepting. Raises OSError if the port is taken or the password file can't be written."""
         if self.running:
             return
+        if self._token is None:
+            self._token = auth.load_or_create()
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: no other socket may bind this port
@@ -142,11 +152,14 @@ class Server:
     def _handle_line(self, line):
         """Return (reply bytes, keep the connection open)."""
         try:
-            req_id, cmd, params = protocol.decode_request(line)
+            req_id, cmd, params, token = protocol.decode_request(line)
         except protocol.ProtocolError as exc:
             # Close on the first bad line: a web page POSTing to 127.0.0.1 sends HTTP headers first,
             # so it can never reach a command line smuggled into the request body.
             return protocol.encode_response(None, error=protocol.error_dict(exc)), False
+        if not auth.matches(self._token, token):
+            err = protocol.AuthError("missing or wrong shared password; nothing was run")
+            return protocol.encode_response(req_id, error=protocol.error_dict(err)), False
         job = _Job(cmd, params)
         self._jobs.put(job)
         while not job.done.wait(0.2):

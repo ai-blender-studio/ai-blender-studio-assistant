@@ -10,11 +10,14 @@ from unittest import mock
 
 import bpy
 
-from blender_studio_assistant import commands, protocol, server
+from blender_studio_assistant import auth, commands, protocol, server
+
+TOKEN = "test-shared-password-0123456789abcdef"  # tests only; the real one comes from auth.py
 
 
-def exchange(srv, lines, pump=True, timeout=10.0):
-    """Send raw request lines on one connection; return the decoded responses received."""
+def exchange(srv, lines, pump=True, timeout=10.0, raw=None):
+    """Send raw request lines on one connection; return the decoded responses received.
+    raw (a list), if given, also collects the undecoded reply bytes."""
     responses, errors = [], []
 
     def client():
@@ -25,6 +28,8 @@ def exchange(srv, lines, pump=True, timeout=10.0):
                     resp = f.readline()
                     if not resp:
                         break
+                    if raw is not None:
+                        raw.append(resp)
                     responses.append(json.loads(resp))
         except OSError as exc:
             errors.append(exc)
@@ -41,13 +46,16 @@ def exchange(srv, lines, pump=True, timeout=10.0):
     return responses, errors
 
 
-def req(id_, cmd, **params):
-    return (json.dumps({"id": id_, "cmd": cmd, "params": params}) + "\n").encode()
+def req(id_, cmd, _token=TOKEN, **params):
+    msg = {"id": id_, "cmd": cmd, "params": params}
+    if _token is not None:
+        msg["token"] = _token
+    return (json.dumps(msg) + "\n").encode()
 
 
 class TestServer(unittest.TestCase):
     def setUp(self):
-        self.srv = server.Server(port=0)
+        self.srv = server.Server(port=0, token=TOKEN)
         self.srv.start()
         self.addCleanup(self.srv.stop)
 
@@ -138,6 +146,58 @@ class TestServer(unittest.TestCase):
         again = server.Server(port=port)
         again.start()
         again.stop()
+
+
+class TestSharedPassword(unittest.TestCase):
+    def setUp(self):
+        self.srv = server.Server(port=0, token=TOKEN)
+        self.srv.start()
+        self.addCleanup(self.srv.stop)
+        self.calls = []
+        patcher = mock.patch.dict(commands.COMMANDS, {"count": lambda: self.calls.append(1) or {}})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_missing_password_is_refused_and_closes(self):
+        out, _ = exchange(self.srv, [req(1, "count", _token=None), req(2, "count")])
+        self.assertEqual(len(out), 1)  # connection closed after the refusal
+        self.assertEqual(out[0]["error"]["type"], "AuthError")
+        self.assertEqual(self.calls, [])
+
+    def test_wrong_password_is_refused(self):
+        for bad in ("wrong", "", TOKEN[:-1], TOKEN + "x", 12345, None):
+            with self.subTest(bad=bad):
+                out, _ = exchange(self.srv, [req(1, "count", _token=bad)])
+                self.assertEqual(out[0]["error"]["type"], "AuthError")
+        self.assertEqual(self.calls, [])
+
+    def test_right_password_runs(self):
+        out, _ = exchange(self.srv, [req(1, "count"), req(2, "ping")])
+        self.assertTrue(all(r["ok"] for r in out))
+        self.assertEqual(self.calls, [1])
+
+    def test_password_never_echoed(self):
+        raw = []
+        with mock.patch.dict(commands.COMMANDS, {"boom": lambda: 1 / 0}):
+            exchange(self.srv, [req(1, "ping"), req(2, "nope"), req(3, "boom"), req(4, "ping", x=1)], raw=raw)
+        exchange(self.srv, [req(5, "ping", _token=TOKEN + "x")], raw=raw)
+        self.assertEqual(len(raw), 5)
+        for line in raw:
+            self.assertNotIn(TOKEN.encode(), line)
+
+    def test_new_password_takes_effect(self):
+        self.srv.set_token("second-password")
+        out, _ = exchange(self.srv, [req(1, "ping")])
+        self.assertEqual(out[0]["error"]["type"], "AuthError")
+        out, _ = exchange(self.srv, [req(2, "ping", _token="second-password")])
+        self.assertTrue(out[0]["ok"])
+
+    def test_default_server_uses_password_file(self):
+        srv = server.Server(port=0)
+        srv.start()
+        self.addCleanup(srv.stop)
+        out, _ = exchange(srv, [req(1, "ping", _token=auth.read_token())])
+        self.assertTrue(out[0]["ok"])
 
 
 class TestAddonServer(unittest.TestCase):
