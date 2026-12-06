@@ -4,7 +4,8 @@
 Proves the path every command takes in a user's Blender: the Start Server operator, the socket thread (with the
 shared password), and the bpy.app.timers pump on the main thread. Then, for every scene-changing command, that
 it works from the timer AND that one Ctrl+Z (ed.undo) takes it back: create, transform, select, apply_transform,
-rename, duplicate, delete, create/rename collection, move to collection. Destructive requests are confirmed by
+rename, duplicate, delete, create/rename collection, move to collection, create/update/assign material (replace_all:
+slots and face assignment both come back). Destructive requests are confirmed by
 calling the Confirm operator (what the button calls); no button is clicked.
 
 The probe command below is registered by this test only; it is not part of the add-on.
@@ -246,6 +247,52 @@ def after_delete_request(reply):
     check("undo_delete", "U1" in bpy.data.objects, result)
 
 
+def paint_roughness():
+    mat = bpy.data.materials.get("Paint")
+    return round(mat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value, 4) if mat else None
+
+
+def u1_slots_and_faces():
+    obj = bpy.data.objects["U1"]
+    indices = [0] * len(obj.data.polygons)
+    obj.data.polygons.foreach_get("material_index", indices)
+    return [s.material.name if s.material else None for s in obj.material_slots], indices
+
+
+def after_material(reply):
+    check("create_material_from_timer", reply.get("ok") and paint_roughness() == 0.3, reply.get("error"))
+    result = undo()
+    check("undo_create_material", "Paint" not in bpy.data.materials, result)
+
+
+def after_material_again(reply):
+    check("create_material_again", reply.get("ok") and paint_roughness() == 0.3, reply.get("error"))
+
+
+def after_material_update(reply):
+    check("update_material_from_timer", reply.get("ok") and paint_roughness() == 0.8, reply.get("error"))
+    result = undo()
+    check("undo_update_material", paint_roughness() == 0.3, f"{result} roughness={paint_roughness()}")
+    # Set up U1 with two materials and its faces split between them, as one undo step of its own, so the
+    # replace_all step below can show that one Ctrl+Z brings back both the slots and the face assignment.
+    mesh = bpy.data.objects["U1"].data
+    mesh.materials.append(bpy.data.materials["Paint"])
+    mesh.materials.append(bpy.data.materials.new("Other"))
+    mesh.polygons.foreach_set("material_index", [0, 1, 0, 1, 0, 1])
+    mesh.update()
+    with window_override():
+        bpy.ops.ed.undo_push(message="GUI test: two materials on U1")
+    state["u1_before"] = u1_slots_and_faces()
+
+
+def after_material_assign(reply):
+    now = u1_slots_and_faces()
+    check("assign_material_from_timer", reply.get("ok") and now == (["Paint"], [0] * 6), reply.get("error") or now)
+    result = undo()
+    back = u1_slots_and_faces()
+    check("undo_assign_material", back == state["u1_before"], f"{result} now={back} before={state['u1_before']}")
+
+
 def after_wrong_password(reply):
     check("wrong_password_refused", reply.get("error", {}).get("type") == "AuthError", reply)
 
@@ -271,6 +318,12 @@ STEPS = [
     ("collection_rename", "collection.rename", {"name": "Product", "new_name": "Products"}, after_collection_rename),
     ("move", "collection.move_objects", {"names": ["U1"], "collection": "Product"}, after_move),
     ("delete", "object.delete", {"names": ["U1"]}, after_delete_request),
+    ("material", "material.create", {"name": "Paint", "base_color": "#FF0000", "roughness": 0.3}, after_material),
+    ("material_again", "material.create", {"name": "Paint", "base_color": "#FF0000", "roughness": 0.3},
+     after_material_again),
+    ("material_update", "material.update", {"name": "Paint", "roughness": 0.8}, after_material_update),
+    ("material_assign", "material.assign", {"material": "Paint", "objects": ["U1"], "mode": "replace_all"},
+     after_material_assign),
     ("inspect", "scene.inspect", {"include_objects": False}, None),
     ("wrong_password", "ping", {}, after_wrong_password),
 ]
