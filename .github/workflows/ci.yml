@@ -66,7 +66,9 @@ jobs:
           key: blender-${{ matrix.blender }}-linux-x64
       - name: Install Blender ${{ matrix.blender }} (checksum-verified)
         id: blender
-        run: echo "bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})" >> "$GITHUB_OUTPUT"
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
       - name: Add-on tests (throwaway Blender, factory settings)
         run: python tests/run_blender_tests.py "${{ steps.blender.outputs.bin }}"
       - name: Set up uv for the end-to-end test
@@ -109,6 +111,8 @@ jobs:
           key: blender-${{ matrix.blender }}-linux-x64
       - name: Install Blender ${{ matrix.blender }} (checksum-verified)
         id: blender
-        run: echo "bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})" >> "$GITHUB_OUTPUT"
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh ${{ matrix.blender }})
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
       - name: GUI timer test (real window on a virtual display)
         run: xvfb-run -a -s "-screen 0 1280x800x24" python tests/run_gui_tests.py "${{ steps.blender.outputs.bin }}"

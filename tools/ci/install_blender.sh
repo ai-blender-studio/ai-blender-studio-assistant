@@ -18,8 +18,8 @@ install_root="${BLENDER_INSTALL_ROOT:-$HOME/blender}"
 
 mkdir -p "$downloads" "$install_root"
 cd "$downloads"
-[ -f "$name.tar.xz" ] || curl -fsSL --retry 3 -o "$name.tar.xz" "$base/$name.tar.xz"
-curl -fsSL --retry 3 -o "blender-${version}.sha256" "$base/blender-${version}.sha256"
+[ -f "$name.tar.xz" ] || curl -fsSL --retry 3 --retry-all-errors --retry-delay 20 -o "$name.tar.xz" "$base/$name.tar.xz"
+curl -fsSL --retry 3 --retry-all-errors --retry-delay 20 -o "blender-${version}.sha256" "$base/blender-${version}.sha256"
 grep " $name.tar.xz\$" "blender-${version}.sha256" | sha256sum -c -
 tar -xf "$name.tar.xz" -C "$install_root"
 "$install_root/$name/blender" --version | head -n 1

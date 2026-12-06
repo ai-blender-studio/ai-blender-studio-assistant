@@ -33,7 +33,9 @@ jobs:
           libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1
       - name: Install Blender (checksum-verified)
         id: blender
-        run: echo "bin=$(bash tools/ci/install_blender.sh "$BUILD_BLENDER")" >> "$GITHUB_OUTPUT"
+        run: | # assign first: inside echo "...$(...)" a failed install would not fail the step
+          bin=$(bash tools/ci/install_blender.sh "$BUILD_BLENDER")
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.BUILD_UV }}
