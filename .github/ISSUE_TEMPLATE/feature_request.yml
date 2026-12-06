@@ -1,0 +1,28 @@
+name: Feature or tool request
+description: Suggest a new tool or a change to an existing one.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What repetitive task should this help with?
+      description: Describe the Blender task as you do it today, by hand or with scripts.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed tool or change
+      description: Name, inputs and what it should return or change. Say whether it only reads the scene or modifies it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I would like to implement this myself (see CONTRIBUTING.md).
