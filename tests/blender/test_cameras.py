@@ -165,6 +165,33 @@ class TestFrame(StagingTestCase):
         self.assertIn("animation on ['location']", fails("camera.frame", objects=["T_bottle"], camera="T_cam"))
         self.assertEqual(cam.matrix_world, before)
 
+    def test_animated_parent_is_refused(self):
+        turntable = bpy.data.objects.new("T_turntable", None)
+        bpy.context.scene.collection.objects.link(turntable)
+        turntable.keyframe_insert("rotation_euler", frame=1)
+        bpy.data.objects["T_cam"].parent = turntable
+        self.assertIn("parent 'T_turntable' with animation on ['rotation_euler']",
+                      fails("camera.frame", objects=["T_bottle"], camera="T_cam"))
+
+    def test_action_without_a_slot_is_not_animation(self):
+        cam = bpy.data.objects["T_cam"]
+        cam.animation_data_create().action = bpy.data.actions.new("T_action")
+        self.addCleanup(lambda: bpy.data.actions.remove(bpy.data.actions["T_action"]))
+        self.assertIsNone(cam.animation_data.action_slot)
+        self.assertTrue(run("camera.frame", objects=["T_bottle"], camera="T_cam")["undo_step"])
+
+    def test_timeline_markers_that_switch_cameras(self):
+        markers = bpy.context.scene.timeline_markers
+        marker = markers.new("T_marker", frame=1)
+        self.addCleanup(markers.remove, marker)
+        marker.camera = bpy.data.objects["Camera"]
+        self.assertIn("timeline markers switch the scene camera (['Camera'])",
+                      fails("camera.set", name="T_cam", make_scene_camera=True))
+        self.assertIn("timeline markers", fails("camera.create", name="T_other", make_scene_camera=True))
+        self.assertNotIn("T_other", bpy.data.objects)
+        self.assertEqual(bpy.context.scene.camera.name, "Camera")
+        run("camera.set", name="T_cam", lens_mm=35)  # other settings are fine
+
     def test_no_scene_camera(self):
         bpy.context.scene.camera = None
         self.assertIn("the scene has no camera", fails("camera.frame", objects=["T_bottle"]))

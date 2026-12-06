@@ -39,6 +39,15 @@ def get_camera(name, label="camera"):
     return obj
 
 
+def _require_no_camera_markers(scene, name):
+    """Timeline markers bound to cameras switch scene.camera on every frame change, undoing a change here."""
+    bound = sorted({m.camera.name for m in scene.timeline_markers if m.camera})
+    if bound:
+        raise CommandError(f"timeline markers switch the scene camera ({bound}), so making {name!r} the scene camera "
+                           "would be undone at the next frame change. Nothing was changed. Bind a marker to it "
+                           "instead (Timeline > Marker > Bind Camera to Markers)")
+
+
 def camera_summary(obj):
     cam, scene = obj.data, bpy.context.scene
     out = {"name": obj.name, "type": TYPE_NAMES.get(cam.type, cam.type.lower()), "location": _vec(obj.location),
@@ -94,6 +103,9 @@ def create_camera(name, type="perspective", lens_mm=None, ortho_scale=None, loca
     rot = vec3(rotation_deg, "rotation_deg") if rotation_deg is not None else (90.0, 0.0, 0.0)
     if make_scene_camera is not None:
         boolean(make_scene_camera, "make_scene_camera")
+    if make_scene_camera:
+        _require_no_camera_markers(scene, name)
+    auto = make_scene_camera is None and scene.camera is None and not any(m.camera for m in scene.timeline_markers)
     col = (get_collection(collection, scene) if collection is not None
            else bpy.context.view_layer.active_layer_collection.collection)
     require_local(col, "its contents")
@@ -114,7 +126,7 @@ def create_camera(name, type="perspective", lens_mm=None, ortho_scale=None, loca
     data[TAG] = True
     col.objects.link(obj)
     previous = scene.camera
-    if make_scene_camera or (make_scene_camera is None and previous is None):
+    if make_scene_camera or auto:
         scene.camera = obj
     bpy.context.view_layer.update()
     result = {"camera": camera_summary(obj), "undo_step": push_undo(f"AI Blender Studio: create camera {name}")}
@@ -147,6 +159,8 @@ def set_camera(name=None, type=None, lens_mm=None, ortho_scale=None, sensor_widt
         raise CommandError(f"clip_start ({start:g}) must be below clip_end ({end:g})")
     if not values and not make_scene_camera:
         raise CommandError("give at least one setting to change")
+    if make_scene_camera and bpy.context.scene.camera != obj:
+        _require_no_camera_markers(bpy.context.scene, obj.name)
     require_local(obj)
     shared = []
     if values:

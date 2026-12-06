@@ -170,13 +170,16 @@ def animated_paths(id_data):
 def require_not_overridden(obj, what, transform=False, data_paths=()):
     """Refuse when constraints, keyframes or drivers would replace the change at the next scene update."""
     reasons = []
-    if transform:
-        constraints = [c.name for c in obj.constraints if c.enabled]
+    holder = obj
+    while transform and holder is not None:  # the object, then every parent above it (a turntable, a rig)
+        who = "" if holder is obj else f"parent {holder.name!r} with "
+        constraints = [c.name for c in holder.constraints if c.enabled]
         if constraints:
-            reasons.append(f"constraints {constraints}")
-        moving = sorted(p for p in animated_paths(obj) if p in TRANSFORM_PATHS or p == "(NLA)")
+            reasons.append(f"{who}constraints {constraints}")
+        moving = sorted(p for p in animated_paths(holder) if p in TRANSFORM_PATHS or p == "(NLA)")
         if moving:
-            reasons.append(f"animation on {moving}")
+            reasons.append(f"{who}animation on {moving}")
+        holder = holder.parent
     if data_paths and obj.data is not None:
         driven = sorted(p for p in animated_paths(obj.data) if p in data_paths or p == "(NLA)")
         if driven:
