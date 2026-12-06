@@ -17,19 +17,30 @@ The add-on and the MCP server are released together under one version, `MAJOR.MI
 2. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a new empty
    `## [Unreleased]` above it.
 3. Check: `python tools/check_repo.py vX.Y.Z` must print `OK`.
-4. Commit, then tag and push the tag:
-
-   ```sh
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   git push origin vX.Y.Z
-   ```
-
-5. The **Release** workflow checks the tag, runs every test suite, builds the artifacts and creates a **draft**
-   GitHub release with the CHANGELOG section as notes:
+4. Commit and push. CI must pass.
+5. On GitHub: **Actions › Release › Run workflow**, choosing the branch to release. The workflow checks that the
+   version is consistent and not released yet, runs every test suite (add-on, GUI, MCP server, end-to-end with
+   Cycles and EEVEE), builds the artifacts and creates a **draft** release `vX.Y.Z` targeting that exact commit,
+   with the CHANGELOG section as notes:
    - `blender_studio_assistant-X.Y.Z.zip`, the Blender extension,
    - `blender_studio_assistant_mcp-X.Y.Z-py3-none-any.whl` and `.tar.gz`, the MCP server,
    - `SHA256SUMS`.
-6. Verify the build is reproducible (below), read the draft, then publish it.
+
+   No tag is pushed. GitHub creates the tag when the draft is published, on the commit the draft targets.
+   (GitHub shows **Run workflow** only when `release.yml` is on the default branch.)
+6. Install the files the way users get them and use them: `tools/smoke_test_release.py` installs the zip into an
+   empty Blender profile and the wheel into an empty virtual environment, then calls the tools through the
+   installed MCP server (run it with the project's environment, which has the MCP client):
+
+   ```sh
+   mcp_server/.venv/bin/python tools/smoke_test_release.py --dist dist /path/to/blender-5.0 /path/to/blender-5.3
+   ```
+
+7. Verify the build is reproducible (below), read the draft, then publish it. Releases are immutable once
+   published: the files and the tag can no longer change.
+
+The draft for v0.2.0 was made before this workflow was on the default branch: its files were built locally with
+the same toolchain (`tools/build_release.py`, Blender 5.3.0, uv 0.11.33), checked, and attached by hand.
 
 ## Reproducible builds
 
