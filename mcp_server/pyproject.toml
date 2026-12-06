@@ -28,5 +28,5 @@ Changelog = "https://github.com/ai-blender-studio/ai-blender-studio-assistant/bl
 blender-studio-assistant-mcp = "blender_studio_assistant_mcp.server:main"
 
 [build-system]
-requires = ["uv_build>=0.11,<0.12"]
+requires = ["uv_build>=0.11,<0.14"]
 build-backend = "uv_build"
