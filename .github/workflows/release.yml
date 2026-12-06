@@ -77,6 +77,8 @@ jobs:
         run: |
           version="${TAG#v}"
           awk -v head="## [${version}]" 'index($0, head) == 1 {on = 1; next} /^## \[/ {on = 0} on' CHANGELOG.md > notes.md
+          # Relative links would resolve against the releases page: point them at the files of this tag.
+          python -c "import os, re; t = open('notes.md', encoding='utf-8').read(); base = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/blob/' + os.environ['TAG'] + '/'; open('notes.md', 'w', encoding='utf-8').write(re.sub(r'\]\((?![a-z]+://|#)([^)]+)\)', lambda m: '](' + base + m.group(1) + ')', t))"
           cat notes.md
       - name: Create the draft release (the tag is created only when a maintainer publishes it)
         env:
