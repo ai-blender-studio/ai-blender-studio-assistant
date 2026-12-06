@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runs inside a real Blender window, started by tests/run_gui_tests.py (never by hand on a real project).
 
-Proves the path every command takes in a user's Blender: the Start Server operator, the socket thread, and the
-bpy.app.timers pump on the main thread; and what a command can do from inside that timer: reach the scene and
-view layer, create an object with the data API, select it, and push an undo step that really undoes it.
+Proves the path every command takes in a user's Blender: the Start Server operator, the socket thread (with the
+shared password), and the bpy.app.timers pump on the main thread. Then, for every scene-changing command, that
+it works from the timer AND that one Ctrl+Z (ed.undo) takes it back:
+create, transform, select, and apply_transform (confirmed through the Confirm button's operator).
 
 The probe command below is registered by this test only; it is not part of the add-on.
 """
@@ -11,6 +12,7 @@ The probe command below is registered by this test only; it is not part of the a
 import importlib
 import json
 import os
+import queue
 import socket
 import sys
 import threading
@@ -24,12 +26,13 @@ MODULE = "bl_ext.user_default.blender_studio_assistant"
 RESULT_FILE = os.environ["BSA_GUI_RESULT"]
 PROBE_NAME = "BSA_GUI_Probe"
 UNDO_MESSAGE = "AI Blender Studio: GUI probe"
-WATCHDOG_SECONDS = 90
+WATCHDOG_SECONDS = 120
 
 results = {"checks": {}, "info": {}}
-state = {"script_done": False, "port": None, "server": None}
-replies, client_errors = [], []
+state = {"script_done": False, "port": None, "server": None, "token": None}
+replies, client_errors = {}, []
 client_done = threading.Event()
+main_jobs = queue.Queue()  # checks the client thread asks the main thread to run between commands
 
 
 def check(name, ok, detail=""):
@@ -47,21 +50,37 @@ def finish():
         os._exit(0 if ok else 1)
 
 
-# --- runs as an add-on command, i.e. inside the timer pump ---
+def window_override():
+    return bpy.context.temp_override(window=bpy.context.window_manager.windows[0])
+
+
+def undo():
+    with window_override():
+        return sorted(bpy.ops.ed.undo())
+
+
+def round3(v):
+    return [round(x, 4) for x in v]
+
+
+def world_verts(name):
+    obj = bpy.data.objects[name]
+    return [tuple(round(c, 4) for c in obj.matrix_world @ v.co) for v in obj.data.vertices]
+
+
+def selection():
+    vl = bpy.context.view_layer
+    return sorted(o.name for o in vl.objects if o.select_get()), (vl.objects.active.name if vl.objects.active else None)
+
+
+# --- test-only probe command, runs inside the timer pump ---
 
 def push_undo():
-    """Try a plain undo push, then one with a window override; report what each returned."""
     attempts = {}
     try:
         attempts["plain"] = sorted(bpy.ops.ed.undo_push(message=UNDO_MESSAGE))
     except Exception as exc:
         attempts["plain"] = f"{type(exc).__name__}: {exc}"
-    if attempts["plain"] != ["FINISHED"]:
-        try:
-            with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
-                attempts["window_override"] = sorted(bpy.ops.ed.undo_push(message=UNDO_MESSAGE))
-        except Exception as exc:
-            attempts["window_override"] = f"{type(exc).__name__}: {exc}"
     return attempts
 
 
@@ -81,28 +100,134 @@ def gui_probe():
     bm.free()
     obj = bpy.data.objects.new(PROBE_NAME, mesh)
     ctx.scene.collection.objects.link(obj)
-    view_layer = ctx.view_layer
-    obj.select_set(True, view_layer=view_layer)
-    view_layer.objects.active = obj
+    obj.select_set(True, view_layer=ctx.view_layer)
+    ctx.view_layer.objects.active = obj
     found["created"] = obj.name
-    found["selected"] = obj.select_get(view_layer=view_layer)
-    found["active"] = view_layer.objects.active == obj
+    found["selected"] = obj.select_get(view_layer=ctx.view_layer)
+    found["active"] = ctx.view_layer.objects.active == obj
     found["undo_push"] = push_undo()
     return found
 
 
-# --- client thread: talks to the add-on over its socket, like the MCP server does ---
+# --- main-thread checks, one per step (run between the client's commands) ---
+
+def after_probe(reply):
+    p = reply.get("result") or {}
+    results["info"]["probe"] = p
+    check("probe_command_ok", reply.get("ok"), reply.get("error"))
+    check("ran_from_event_loop_timer", p.get("ran_after_startup_script") is True)
+    check("ran_on_main_thread", p.get("main_thread") is True)
+    check("context_scene_available", p.get("scene"), p.get("scene"))
+    check("context_view_layer_available", p.get("view_layer"), p.get("view_layer"))
+    check("data_api_create", p.get("created") == PROBE_NAME, p.get("created"))
+    check("select_and_activate", p.get("selected") and p.get("active"))
+    check("undo_push_accepted", "FINISHED" in json.dumps(p.get("undo_push")), p.get("undo_push"))
+    result = undo() if PROBE_NAME in bpy.data.objects else "probe object missing"
+    check("undo_removes_probe_object", PROBE_NAME not in bpy.data.objects, result)
+
+
+def after_create(reply):
+    ok = reply.get("ok") and reply["result"]["undo_step"] and "U1" in bpy.data.objects
+    dims = round3(bpy.data.objects["U1"].dimensions) if "U1" in bpy.data.objects else None
+    check("create_objects_from_timer", ok and dims == [1.0, 2.0, 0.5], reply.get("error") or dims)
+    result = undo()
+    check("undo_create", "U1" not in bpy.data.objects, result)
+
+
+def after_create_again(reply):
+    check("create_again_after_undo", reply.get("ok") and "U1" in bpy.data.objects, reply.get("error"))
+
+
+def after_transform(reply):
+    obj = bpy.data.objects["U1"]
+    check("transform_from_timer", reply.get("ok") and round3(obj.location) == [0.2, 0.0, 0.0]
+          and round3(obj.rotation_euler) == [0.0, 0.0, 0.7854], reply.get("error") or round3(obj.location))
+    result = undo()
+    obj = bpy.data.objects["U1"]  # undo replaced the data: look it up again
+    check("undo_transform", round3(obj.location) == [0.0, 0.0, 0.0] and round3(obj.rotation_euler) == [0.0, 0.0, 0.0],
+          f"{result} location={round3(obj.location)}")
+    state["selection_before"] = selection()
+
+
+def after_select(reply):
+    check("select_from_timer", reply.get("ok") and selection() == (["U1"], "U1"), reply.get("error") or selection())
+    result = undo()
+    check("undo_select", selection() == state["selection_before"],
+          f"{result} now={selection()} before={state['selection_before']}")
+
+
+def after_scale(reply):
+    check("scale_setup", reply.get("ok") and round3(bpy.data.objects["U1"].scale) == [2.0, 2.0, 2.0], reply.get("error"))
+    state["verts_scaled"] = world_verts("U1")
+
+
+def after_apply_request(reply):
+    r = reply.get("result") or {}
+    check("apply_waits_for_person", reply.get("ok") and r.get("status") == "awaiting_confirmation"
+          and round3(bpy.data.objects["U1"].scale) == [2.0, 2.0, 2.0], reply.get("error") or r.get("status"))
+    state["request_id"] = r.get("request_id")
+    waiting = [q.id for q in state["pending"].waiting()]
+    check("request_listed_for_panel", state["request_id"] in waiting, waiting)
+    with window_override():
+        op = sorted(bpy.ops.bsa.request_confirm(request_id=state["request_id"] or ""))
+    obj = bpy.data.objects["U1"]
+    check("confirm_button_applies", op == ["FINISHED"] and round3(obj.scale) == [1.0, 1.0, 1.0]
+          and world_verts("U1") == state["verts_scaled"], f"{op} scale={round3(obj.scale)}")
+    result = undo()
+    obj = bpy.data.objects["U1"]
+    check("undo_apply_transform", round3(obj.scale) == [2.0, 2.0, 2.0] and world_verts("U1") == state["verts_scaled"],
+          f"{result} scale={round3(obj.scale)}")
+
+
+def after_status(reply):
+    status = (reply.get("result") or {}).get("status")
+    check("status_reports_executed", reply.get("ok") and status == "executed", reply.get("error") or status)
+
+
+def after_wrong_password(reply):
+    check("wrong_password_refused", reply.get("error", {}).get("type") == "AuthError", reply)
+
+
+STEPS = [
+    ("ping", "ping", {}, None),
+    ("probe", "test.gui_probe", {}, after_probe),
+    ("create", "object.create", {"objects": [{"type": "cube", "name": "U1", "dimensions": [1, 2, 0.5]}]}, after_create),
+    ("create_again", "object.create", {"objects": [{"type": "cube", "name": "U1", "dimensions": [1, 2, 0.5]}]},
+     after_create_again),
+    ("transform", "object.transform", {"name": "U1", "location": [0.2, 0, 0], "rotation_deg": [0, 0, 45]},
+     after_transform),
+    ("select", "object.select", {"names": ["U1"], "active": "U1"}, after_select),
+    ("scale", "object.transform", {"name": "U1", "scale": 2}, after_scale),
+    ("apply", "object.apply_transform", {"name": "U1"}, after_apply_request),
+    ("status", "request.status", None, after_status),  # params filled in from the apply step
+    ("inspect", "scene.inspect", {"include_objects": False}, None),
+    ("wrong_password", "ping", {}, after_wrong_password),
+]
+
+
+# --- client thread: talks to the add-on like the MCP server does ---
+
+def send(cmd, params, token):
+    with socket.create_connection(("127.0.0.1", state["port"]), timeout=30) as s, s.makefile("rb") as f:
+        s.sendall((json.dumps({"id": cmd, "cmd": cmd, "params": params, "token": token}) + "\n").encode())
+        line = f.readline()
+    if not line:
+        raise ConnectionError("server closed the connection")
+    return json.loads(line)
+
 
 def client():
-    requests = [("ping", {}), ("test.gui_probe", {}), ("scene.inspect", {"include_objects": False})]
     try:
-        with socket.create_connection(("127.0.0.1", state["port"]), timeout=30) as s, s.makefile("rb") as f:
-            for i, (cmd, params) in enumerate(requests):
-                s.sendall((json.dumps({"id": i, "cmd": cmd, "params": params}) + "\n").encode())
-                line = f.readline()
-                if not line:
-                    raise ConnectionError("server closed the connection")
-                replies.append(json.loads(line))
+        for label, cmd, params, after in STEPS:
+            if label == "status":
+                params = {"request_id": state.get("request_id") or ""}
+            token = "not-the-password" if label == "wrong_password" else state["token"]
+            replies[label] = send(cmd, params, token)
+            if after:
+                done = threading.Event()
+                main_jobs.put((label, after, replies[label], done))
+                if not done.wait(60):
+                    raise TimeoutError(f"main thread did not run the check after {label!r}")
     except Exception as exc:
         client_errors.append(f"{type(exc).__name__}: {exc}")
     finally:
@@ -111,54 +236,38 @@ def client():
 
 # --- main-thread timers ---
 
+def run_main_jobs():
+    while True:
+        try:
+            label, after, reply, done = main_jobs.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            after(reply)
+        except Exception:
+            check(f"check_after_{label}", False, traceback.format_exc(limit=4))
+        done.set()
+    if client_done.is_set() and main_jobs.empty():
+        evaluate()
+        finish()
+    return 0.05
+
+
 def evaluate():
-    by_id = {r.get("id"): r for r in replies}
-    check("client_got_all_replies", len(replies) == 3 and not client_errors, client_errors or f"{len(replies)} replies")
-
-    ping = by_id.get(0, {})
-    pong = ping.get("result") or {}
-    check("ping_through_timer", ping.get("ok") and pong.get("pong") and pong.get("background") is False, ping.get("error"))
-
-    probe = by_id.get(1, {})
-    p = probe.get("result") or {}
-    results["info"]["probe"] = p
-    check("probe_command_ok", probe.get("ok"), probe.get("error"))
-    check("ran_from_event_loop_timer", p.get("ran_after_startup_script") is True)
-    check("ran_on_main_thread", p.get("main_thread") is True)
-    check("context_scene_available", p.get("scene"), p.get("scene"))
-    check("context_view_layer_available", p.get("view_layer"), p.get("view_layer"))
-    check("data_api_create", p.get("created") == PROBE_NAME, p.get("created"))
-    check("select_and_activate", p.get("selected") and p.get("active"))
-    check("undo_push_accepted", "FINISHED" in json.dumps(p.get("undo_push")), p.get("undo_push"))
-
-    inspect = by_id.get(2, {})
-    count = (inspect.get("result") or {}).get("object_count")
-    check("inspect_sees_new_object", inspect.get("ok") and count == 4, f"object_count={count}")
-
-    undo_result = "not attempted: probe object missing"
-    if PROBE_NAME in bpy.data.objects:
-        with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]):
-            undo_result = sorted(bpy.ops.ed.undo())
-    check("undo_removes_created_object", PROBE_NAME not in bpy.data.objects, undo_result)
-
+    check("client_ran_every_step", len(replies) == len(STEPS) and not client_errors,
+          client_errors or f"{len(replies)}/{len(STEPS)} steps")
+    pong = replies.get("ping", {}).get("result") or {}
+    check("ping_through_timer", pong.get("pong") and pong.get("background") is False and pong.get("protocol") == 2)
+    count = (replies.get("inspect", {}).get("result") or {}).get("object_count")
+    check("inspect_after_all_steps", count == 4, f"object_count={count}")  # Cube, Camera, Light, U1
     srv_module = state["server"]
     stop = bpy.ops.bsa.server_stop()
     check("stop_operator", stop == {"FINISHED"} and srv_module.current() is None
           and not bpy.app.timers.is_registered(srv_module._tick), stop)
 
 
-def after_client():
-    if not client_done.is_set():
-        return 0.1
-    try:
-        evaluate()
-    except Exception:
-        check("harness_evaluate", False, traceback.format_exc(limit=5))
-    finish()
-
-
 def watchdog():
-    check("finished_in_time", False, f"client did not finish within {WATCHDOG_SECONDS} s")
+    check("finished_in_time", False, f"not finished within {WATCHDOG_SECONDS} s; errors: {client_errors}")
     finish()
 
 
@@ -174,16 +283,21 @@ try:
     check("real_window_not_background", not bpy.app.background)
     check("addon_enabled", addon_utils.enable(MODULE, default_set=True) is not None)
     commands = importlib.import_module(MODULE + ".commands")
+    auth = importlib.import_module(MODULE + ".auth")
     state["server"] = importlib.import_module(MODULE + ".server")
+    state["pending"] = importlib.import_module(MODULE + ".pending")
     commands.COMMANDS["test.gui_probe"] = gui_probe
+    check("password_file_is_temporary", str(auth.token_path()) == os.environ.get("BSA_TOKEN_FILE"))
     prefs = bpy.context.preferences.addons[MODULE].preferences
     with socket.create_server(("127.0.0.1", 0)) as free:
         prefs.port = free.getsockname()[1]  # never the real default 9880
     state["port"] = prefs.port
     check("start_operator", bpy.ops.bsa.server_start() == {"FINISHED"})
     check("timer_registered", bpy.app.timers.is_registered(state["server"]._tick))
+    state["token"] = auth.read_token()
+    check("password_created", bool(state["token"]))
     threading.Thread(target=client, daemon=True).start()
-    bpy.app.timers.register(after_client, first_interval=0.1)
+    bpy.app.timers.register(run_main_jobs, first_interval=0.05)
     bpy.app.timers.register(watchdog, first_interval=WATCHDOG_SECONDS)
     state["script_done"] = True
 except Exception:
