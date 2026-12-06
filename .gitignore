@@ -1,0 +1,11 @@
+# Private notes about the maintainer's machine — never publish
+local-notes/
+
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.blend1
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,6 @@
+# LF everywhere so builds are identical on every OS and shell scripts run on Linux CI.
+* text=auto eol=lf
+*.blend binary
+*.png binary
+*.jpg binary
+*.zip binary
